@@ -43,7 +43,7 @@ export const MIN_MASK_BYTES = 8;
 const MASK = '[REDACTED]';
 
 /** A value and the encoded forms it may appear in: JSON-escaped, base64 (standard and URL-safe, padded or not), percent-encoded. */
-function valueForms(value: string): string[] {
+export function valueForms(value: string): string[] {
   const b64 = Buffer.from(value, 'utf8').toString('base64');
   const url = b64.replace(/\+/g, '-').replace(/\//g, '_');
   const forms = new Set([value, JSON.stringify(value).slice(1, -1), b64, b64.replace(/=+$/, ''), url, url.replace(/=+$/, ''), encodeURIComponent(value)]);
