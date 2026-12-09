@@ -9,7 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { matchesAny } from '../config/capabilities.js';
 import { MinionsError } from '../core/errors.js';
-import { run } from '../core/exec.js';
+import { run, type Runner } from '../core/exec.js';
 import { atomicWrite, exists, readJsonIfExists } from '../core/fsutil.js';
 import { loadSqlite } from '../runtime/db.js';
 import { knownForms, maskBuffer, PATTERNS } from './mask.js';
@@ -36,9 +36,9 @@ export interface SnapshotResult {
 
 const git = (gitDir: string, args: string[], allowFailure = false) => run('git', ['--git-dir', gitDir, ...args], { allowFailure });
 
-export async function ensureDataRepo(gitDir: string): Promise<void> {
+export async function ensureDataRepo(gitDir: string, runner: Runner = run): Promise<void> {
   if (await exists(join(gitDir, 'HEAD'))) return;
-  await run('git', ['init', '--bare', '--quiet', '--initial-branch=main', gitDir]);
+  await runner('git', ['init', '--bare', '--quiet', '--initial-branch=main', gitDir]);
 }
 
 async function readExcludes(boxDir: string): Promise<string[]> {

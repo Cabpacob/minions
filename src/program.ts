@@ -4,6 +4,7 @@ import { MinionsError } from './core/errors.js';
 import { register as registerHost } from './host/commands.js';
 import { register as registerRuntime } from './runtime/commands.js';
 import { register as registerBacklog } from './backlog/commands.js';
+import { register as registerData } from './data/commands.js';
 import { applySurface } from './surface.js';
 
 /** Builds the root program with every command registered and the user-facing surface applied. */
@@ -16,6 +17,7 @@ export function buildProgram(): Command {
   registerHost(program);
   registerRuntime(program);
   registerBacklog(program);
+  registerData(program);
   applySurface(program);
   return program;
 }

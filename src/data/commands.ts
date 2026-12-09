@@ -1,0 +1,57 @@
+import type { Command } from 'commander';
+import { action, globalOpts, requireMode } from '../core/cli-helpers.js';
+import { emit } from '../core/output.js';
+import { projectForPath } from '../host/registry.js';
+import { dataInit, dataStatus, dataSync } from './sync.js';
+
+const short = (sha: string | null | undefined) => (sha ? sha.slice(0, 7) : 'none');
+
+export function register(program: Command): void {
+  const data = program.command('data')
+    .description('The project\'s private data repository: snapshots of the box with secrets masked (docs/design/boxes.md)');
+
+  data.command('init')
+    .description('Create the private GitHub repository <repo>-data (or check an existing one is private) and the local data git dir')
+    .option('--dry-run', 'only check, create nothing')
+    .action(action(async (_o: unknown, cmd: Command) => {
+      requireMode('host');
+      const { json, dryRun } = globalOpts(cmd);
+      const ref = await projectForPath(process.cwd());
+      const r = await dataInit(ref.projectId, ref.repoPath, { dryRun });
+      emit(r, { json, human: () => `${r.repository}: ${r.created ? (dryRun ? 'would be created (private)' : 'created (private)') : 'private'}.\nBox: ${r.boxDir}\nLocal data repository: ${r.gitDir}` });
+    }));
+
+  data.command('sync')
+    .description('Snapshot the box into the data repository and push it once GitHub confirms the repository is private; a file over 95 MB stops it')
+    .option('--no-push', 'only write the local commit')
+    .action(action(async (o: { push: boolean }, cmd: Command) => {
+      requireMode('host');
+      const { json } = globalOpts(cmd);
+      const ref = await projectForPath(process.cwd());
+      const r = await dataSync(ref.projectId, { push: o.push });
+      emit(r, {
+        json,
+        human: () => `${r.changed ? 'New snapshot' : 'No change since'} ${short(r.commit)}: ${r.files} files, ${r.read} read, ${r.masked} with masked secrets, `
+          + `${r.secretFiles} secret files and ${r.excluded} excluded paths left out${r.unreadable ? `, ${r.unreadable} unreadable` : ''}.`
+          + (r.pushed ? `\nPushed to ${r.repository}.` : '\nNot pushed (--no-push).'),
+      });
+    }));
+
+  data.command('status')
+    .description('Show the data repository, its visibility on GitHub and the last sync')
+    .action(action(async (_o: unknown, cmd: Command) => {
+      requireMode('host');
+      const { json } = globalOpts(cmd);
+      const ref = await projectForPath(process.cwd());
+      const s = await dataStatus(ref.projectId);
+      emit(s, {
+        json,
+        human: () => [
+          `Repository: ${s.repository ?? 'none (run `minions data init`)'} (${s.visibility})`,
+          `Local snapshot: ${short(s.local)}${s.local ? (s.pushed ? ', pushed' : ', not pushed') : ''}`,
+          `Last sync: ${s.last ? `${s.last.at}${s.last.error ? ` failed: ${s.last.error.message}` : ''}` : 'never'}`,
+          `Box: ${s.boxDir}`,
+        ].join('\n'),
+      });
+    }));
+}

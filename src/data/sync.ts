@@ -1,0 +1,134 @@
+// `minions data init|sync|status`: the box's snapshots in the project's private data repository
+// (docs/design/boxes.md, "Data repository").
+import { open, readdir, readFile, rm, lstat } from 'node:fs/promises';
+import { join } from 'node:path';
+import { MinionsError } from '../core/errors.js';
+import { run, type Runner } from '../core/exec.js';
+import { atomicWrite, ensureRealDir, readJsonIfExists } from '../core/fsutil.js';
+import { credentialStoreDir, projectPaths } from '../core/paths.js';
+import { createPrivate, dataRepoOf, fullName, parseGithubUrl, requirePrivate, sshUrl, visibility, type GithubRepo, type Visibility } from './github.js';
+import { harvest } from './secret-files.js';
+import { BRANCH, ensureDataRepo, snapshot, type SnapshotResult } from './snapshot.js';
+
+export interface DataDeps { runner?: Runner; snapshot?: typeof snapshot; now?: () => Date }
+export interface SyncRecord extends Partial<SnapshotResult> { at: string; pushed?: boolean; error?: { code: string; message: string } }
+
+const STATUS = 'minions-sync.json';
+const LOCK = 'minions-sync.lock';
+const git = (runner: Runner, gitDir: string, args: string[], allowFailure = false) =>
+  runner('git', ['--git-dir', gitDir, ...args], { allowFailure, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } });
+
+async function mainRepo(repoPath: string, runner: Runner): Promise<GithubRepo> {
+  const url = (await runner('git', ['-C', repoPath, 'remote', 'get-url', 'origin'], { allowFailure: true })).stdout.trim();
+  const repo = parseGithubUrl(url);
+  if (!repo) throw new MinionsError('PRECONDITION', `The data repository needs a GitHub origin; this checkout's origin is ${url ? `'${url}'` : 'not set'}.`);
+  return repo;
+}
+
+export async function dataInit(projectId: string, repoPath: string, o: DataDeps & { dryRun?: boolean } = {}) {
+  const runner = o.runner ?? run;
+  const paths = projectPaths(projectId);
+  const data = dataRepoOf(await mainRepo(repoPath, runner));
+  const was = await visibility(data, runner);
+  if (was === 'public' || was === 'internal') {
+    throw new MinionsError('POLICY_DENIED', `${fullName(data)} exists and is ${was}; the data repository must be private.`, 'Make it private on GitHub, then run `minions data init` again.');
+  }
+  if (!o.dryRun) {
+    if (was === 'missing') await createPrivate(data, runner);
+    await ensureRealDir(paths.boxDir);
+    await ensureDataRepo(paths.dataGitDir, runner);
+    const has = (await git(runner, paths.dataGitDir, ['remote'], true)).stdout.split('\n').includes('origin');
+    await git(runner, paths.dataGitDir, has ? ['remote', 'set-url', 'origin', sshUrl(data)] : ['remote', 'add', 'origin', sshUrl(data)]);
+  }
+  return { repository: fullName(data), created: was === 'missing', dryRun: !!o.dryRun, gitDir: paths.dataGitDir, boxDir: paths.boxDir };
+}
+
+// Values the host keeps for the project outside the box: provisioned secrets, the credential file store and the
+// GitHub token the sync itself uses.
+async function hostSecrets(projectId: string, runner: Runner): Promise<string[]> {
+  const values: string[] = [];
+  for (const dir of [projectPaths(projectId).secretsDir, join(credentialStoreDir(), projectId)]) {
+    const names = await readdir(dir, { recursive: true }).catch(() => [] as string[]);
+    for (const name of names) {
+      const file = join(dir, name);
+      const st = await lstat(file).catch(() => null);
+      if (st?.isFile() && st.size < 65536) values.push(...harvest(await readFile(file, 'utf8'), 'whole'));
+    }
+  }
+  const gh = await runner('gh', ['auth', 'token'], { allowFailure: true, timeoutMs: 10_000 });
+  if (gh.code === 0) values.push(...harvest(gh.stdout, 'whole'));
+  return values;
+}
+
+async function lock(dir: string): Promise<() => Promise<void>> {
+  const path = join(dir, LOCK);
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const fh = await open(path, 'wx', 0o600);
+      await fh.writeFile(String(process.pid));
+      await fh.close();
+      return () => rm(path, { force: true });
+    } catch (e) {
+      if ((e as NodeJS.ErrnoException).code !== 'EEXIST' || attempt > 0) throw e;
+      const pid = Number(await readFile(path, 'utf8').catch(() => ''));
+      let alive = false;
+      try { alive = pid > 0 && process.kill(pid, 0); } catch { alive = false; }
+      if (alive) throw new MinionsError('CONFLICT', 'Another data sync of this project is running.', 'Wait for it to finish.');
+      await rm(path, { force: true });
+    }
+  }
+}
+
+// The push target is read back from git, so the visibility check covers exactly where the push goes.
+export async function pushData(gitDir: string, runner: Runner = run): Promise<string> {
+  const url = (await git(runner, gitDir, ['remote', 'get-url', '--push', 'origin'], true)).stdout.trim();
+  const repo = parseGithubUrl(url);
+  if (!repo) throw new MinionsError('PRECONDITION', 'The data repository has no GitHub remote.', 'Run `minions data init`.');
+  await requirePrivate(repo, runner);
+  const r = await git(runner, gitDir, ['push', '--quiet', 'origin', `${BRANCH}:${BRANCH}`], true);
+  if (r.code !== 0) {
+    const rejected = /rejected|non-fast-forward|fetch first/.test(r.stderr);
+    throw new MinionsError(rejected ? 'CONFLICT' : 'NETWORK_RETRYABLE', `Pushing to ${fullName(repo)} failed${rejected ? ': it has commits this machine does not' : ''}.`,
+      rejected ? 'Another machine wrote to the data repository; nothing was overwritten.' : 'Check the network and `ssh -T git@github.com`.', { stderr: r.stderr.trim().slice(-300) });
+  }
+  return fullName(repo);
+}
+
+export async function dataSync(projectId: string, o: DataDeps & { push?: boolean } = {}): Promise<SyncRecord & { repository?: string }> {
+  const runner = o.runner ?? run;
+  const paths = projectPaths(projectId);
+  const at = (o.now ?? (() => new Date()))().toISOString();
+  await ensureRealDir(paths.dir);
+  const unlock = await lock(paths.dir);
+  const record: SyncRecord = { at };
+  try {
+    const result = await (o.snapshot ?? snapshot)({ boxDir: paths.boxDir, gitDir: paths.dataGitDir, known: await hostSecrets(projectId, runner), ...(o.now ? { now: o.now } : {}) });
+    Object.assign(record, result);
+    let repository: string | undefined;
+    if (o.push !== false) {
+      repository = await pushData(paths.dataGitDir, runner);
+      record.pushed = true;
+    }
+    return { ...record, ...(repository ? { repository } : {}) };
+  } catch (e) {
+    const err = e instanceof MinionsError ? e : new MinionsError('INTERNAL', (e as Error).message);
+    record.error = { code: err.code, message: err.message };
+    throw e;
+  } finally {
+    await atomicWrite(join(paths.dir, STATUS), JSON.stringify(record, null, 1), { mode: 0o600 }).catch(() => undefined);
+    await unlock();
+  }
+}
+
+export async function dataStatus(projectId: string, o: DataDeps = {}) {
+  const runner = o.runner ?? run;
+  const paths = projectPaths(projectId);
+  const last = await readJsonIfExists<SyncRecord>(join(paths.dir, STATUS)).catch(() => undefined);
+  const url = (await git(runner, paths.dataGitDir, ['remote', 'get-url', '--push', 'origin'], true)).stdout.trim();
+  const repo = parseGithubUrl(url);
+  let vis: Visibility | 'unknown' = 'unknown';
+  if (repo) vis = await visibility(repo, runner).catch(() => 'unknown' as const);
+  const local = (await git(runner, paths.dataGitDir, ['rev-parse', '--verify', '--quiet', BRANCH], true)).stdout.trim() || null;
+  const remote = (await git(runner, paths.dataGitDir, ['rev-parse', '--verify', '--quiet', 'refs/remotes/origin/main'], true)).stdout.trim() || null;
+  return { repository: repo ? fullName(repo) : null, visibility: vis, local, pushed: local !== null && local === remote, last: last ?? null, boxDir: paths.boxDir };
+}

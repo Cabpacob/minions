@@ -86,6 +86,8 @@ export function projectPaths(projectId: string) {
     logsDir: join(dir, 'logs'),
     /** Host runtime (no Docker) only: the agents' own clone, state, and PATH shims. */
     hostDir: join(dir, 'host'),
+    boxDir: join(dir, 'box'),
+    dataGitDir: join(dir, 'data.git'),
   };
 }
 

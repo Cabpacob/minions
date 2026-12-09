@@ -1,0 +1,140 @@
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import type { Runner, RunResult } from '../../src/core/exec.js';
+import { credentialStoreDir, projectPaths } from '../../src/core/paths.js';
+import { dataInit, dataStatus, dataSync, pushData } from '../../src/data/sync.js';
+import type { snapshot } from '../../src/data/snapshot.js';
+
+const ID = '3f2b8c1e-7d4a-4e9b-9c2f-1a2b3c4d5e6f';
+const DATA_URL = 'git@github.com:ada/app-data.git';
+const ok = (stdout = ''): RunResult => ({ code: 0, stdout, stderr: '' });
+
+let home: string;
+let calls: string[][];
+let state: { visibility: string; origin: string; remotes: string; push: RunResult; ghToken: string };
+
+const runner: Runner = async (cmd, args) => {
+  calls.push([cmd, ...args]);
+  const a = args.join(' ');
+  if (cmd === 'gh' && args[0] === 'api') {
+    return state.visibility === 'missing' ? { code: 1, stdout: '', stderr: 'gh: Not Found (HTTP 404)' }
+      : state.visibility === 'down' ? { code: 1, stdout: '', stderr: 'connection refused' } : ok(`${state.visibility}\n`);
+  }
+  if (cmd === 'gh' && a.startsWith('repo create')) return ok();
+  if (cmd === 'gh' && a === 'auth token') return ok(`${state.ghToken}\n`);
+  if (a.endsWith('remote get-url origin')) return ok(`${state.origin}\n`);
+  if (a.endsWith('remote get-url --push origin')) return state.remotes ? ok(`${DATA_URL}\n`) : { code: 2, stdout: '', stderr: 'no such remote' };
+  if (args.at(-1) === 'remote') return ok(state.remotes);
+  if (a.includes(' push ')) return state.push;
+  if (a.includes('init --bare')) { mkdirSync(args.at(-1)!, { recursive: true }); writeFileSync(join(args.at(-1)!, 'HEAD'), 'ref: refs/heads/main\n'); return ok(); }
+  if (a.includes('rev-parse')) return ok('abc1234def\n');
+  return ok();
+};
+const pushed = () => calls.some((c) => c.includes('push'));
+
+beforeEach(() => {
+  home = mkdtempSync(join(tmpdir(), 'minions-data-'));
+  process.env.MINIONS_HOME = home;
+  mkdirSync(projectPaths(ID).dir, { recursive: true });
+  calls = [];
+  state = { visibility: 'private', origin: 'git@github.com:ada/app.git', remotes: 'origin\n', push: ok(), ghToken: 'gho_hostTokenValue123' };
+});
+afterEach(() => { delete process.env.MINIONS_HOME; rmSync(home, { recursive: true, force: true }); });
+
+describe('dataInit', () => {
+  it('creates a missing data repository as private and points the data git dir at it', async () => {
+    state.visibility = 'missing';
+    state.remotes = '';
+    const r = await dataInit(ID, '/repo', { runner });
+    expect(r).toMatchObject({ repository: 'ada/app-data', created: true });
+    expect(calls).toContainEqual(['gh', 'repo', 'create', 'ada/app-data', '--private', '--description', 'minions project data (private)']);
+    expect(calls).toContainEqual(['git', '--git-dir', projectPaths(ID).dataGitDir, 'remote', 'add', 'origin', DATA_URL]);
+  });
+
+  it('refuses a data repository that is public or internal and creates nothing', async () => {
+    for (const v of ['public', 'internal']) {
+      state.visibility = v;
+      calls = [];
+      await expect(dataInit(ID, '/repo', { runner })).rejects.toMatchObject({ code: 'POLICY_DENIED' });
+      expect(calls.some((c) => c[1] === 'repo' || c.includes('add') || c.includes('set-url'))).toBe(false);
+    }
+  });
+
+  it('refuses a checkout without a GitHub origin', async () => {
+    state.origin = 'https://gitlab.com/ada/app.git';
+    await expect(dataInit(ID, '/repo', { runner })).rejects.toMatchObject({ code: 'PRECONDITION' });
+  });
+
+  it('only checks with --dry-run', async () => {
+    state.visibility = 'missing';
+    const r = await dataInit(ID, '/repo', { runner, dryRun: true });
+    expect(r).toMatchObject({ created: true, dryRun: true });
+    expect(calls.some((c) => c[1] === 'repo')).toBe(false);
+  });
+});
+
+describe('pushData', () => {
+  it('pushes once GitHub says the push target is private', async () => {
+    expect(await pushData('/data.git', runner)).toBe('ada/app-data');
+    expect(calls.findIndex((c) => c[0] === 'gh')).toBeLessThan(calls.findIndex((c) => c.includes('push')));
+  });
+
+  it('never pushes to a repository that is not private, or when GitHub cannot be asked', async () => {
+    for (const [v, code] of [['public', 'POLICY_DENIED'], ['internal', 'POLICY_DENIED'], ['missing', 'POLICY_DENIED'], ['down', 'NETWORK_RETRYABLE']]) {
+      state.visibility = v!;
+      calls = [];
+      await expect(pushData('/data.git', runner)).rejects.toMatchObject({ code });
+      expect(pushed()).toBe(false);
+    }
+  });
+
+  it('reports a rejected push as a conflict', async () => {
+    state.push = { code: 1, stdout: '', stderr: '! [rejected] main -> main (fetch first)' };
+    await expect(pushData('/data.git', runner)).rejects.toMatchObject({ code: 'CONFLICT' });
+  });
+});
+
+describe('dataSync', () => {
+  const result = { commit: 'abc1234', changed: true, files: 3, read: 3, masked: 1, excluded: 0, secretFiles: 1, unreadable: 0 };
+
+  it('passes the host secrets to the snapshot, pushes and records the result', async () => {
+    const paths = projectPaths(ID);
+    mkdirSync(join(paths.secretsDir, 'env'), { recursive: true });
+    writeFileSync(join(paths.secretsDir, 'env', 'API_KEY'), 'provisioned-secret-1\n');
+    mkdirSync(join(credentialStoreDir(), ID), { recursive: true });
+    writeFileSync(join(credentialStoreDir(), ID, 'telegram-bot-token'), 'stored-token-value-2\n');
+    let known: readonly string[] = [];
+    const snap = (async (o) => { known = o.known ?? []; return result; }) as typeof snapshot;
+    const r = await dataSync(ID, { runner, snapshot: snap });
+    expect([...known].sort()).toEqual(['gho_hostTokenValue123', 'provisioned-secret-1', 'stored-token-value-2']);
+    expect(r).toMatchObject({ ...result, pushed: true, repository: 'ada/app-data' });
+    expect(JSON.parse(readFileSync(join(paths.dir, 'minions-sync.json'), 'utf8'))).toMatchObject({ commit: 'abc1234', pushed: true });
+  });
+
+  it('records a failure and frees the lock', async () => {
+    const snap = (async () => { throw Object.assign(new Error('boom'), { code: 'X' }); }) as typeof snapshot;
+    await expect(dataSync(ID, { runner, snapshot: snap })).rejects.toThrow('boom');
+    expect(JSON.parse(readFileSync(join(projectPaths(ID).dir, 'minions-sync.json'), 'utf8')).error).toMatchObject({ code: 'INTERNAL', message: 'boom' });
+    await expect(dataSync(ID, { runner, snapshot: (async () => result) as typeof snapshot })).resolves.toMatchObject({ pushed: true });
+  });
+
+  it('refuses while another sync of the project runs', async () => {
+    writeFileSync(join(projectPaths(ID).dir, 'minions-sync.lock'), String(process.pid));
+    await expect(dataSync(ID, { runner, snapshot: (async () => result) as typeof snapshot })).rejects.toMatchObject({ code: 'CONFLICT' });
+  });
+
+  it('takes over the lock of a sync that died', async () => {
+    writeFileSync(join(projectPaths(ID).dir, 'minions-sync.lock'), '999999999');
+    await expect(dataSync(ID, { runner, push: false, snapshot: (async () => result) as typeof snapshot })).resolves.toMatchObject({ changed: true });
+    expect(pushed()).toBe(false);
+  });
+});
+
+describe('dataStatus', () => {
+  it('reports the repository, its visibility and whether the snapshot is pushed', async () => {
+    const s = await dataStatus(ID, { runner });
+    expect(s).toMatchObject({ repository: 'ada/app-data', visibility: 'private', local: 'abc1234def', pushed: true, last: null });
+  });
+});
