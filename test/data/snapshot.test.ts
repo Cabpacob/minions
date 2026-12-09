@@ -1,0 +1,126 @@
+import { execFileSync } from 'node:child_process';
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { loadSqlite } from '../../src/runtime/db.js';
+import { BRANCH, snapshot } from '../../src/data/snapshot.js';
+
+const tok = (...parts: string[]) => parts.join('');
+const TOKEN = tok('sk-ant-', 'oat01-', 'Zq8Wx7Ev6Rc5Tb4Yn3Um2Il1Ok0Pj9');
+
+let root: string, box: string, gitDir: string;
+const put = (rel: string, data: string | Buffer) => { mkdirSync(dirname(join(box, rel)), { recursive: true }); writeFileSync(join(box, rel), data); };
+const git = (...args: string[]) => execFileSync('git', ['--git-dir', gitDir, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
+const tree = () => git('ls-tree', '-r', '--format=%(objectmode) %(path)', BRANCH).trim().split('\n').filter(Boolean);
+const paths = () => tree().map((l) => l.slice(7));
+const show = (path: string) => git('cat-file', '-p', `${BRANCH}:${path}`);
+
+beforeEach(() => {
+  root = mkdtempSync(join(tmpdir(), 'minions-snap-'));
+  box = join(root, 'box');
+  gitDir = join(root, 'data.git');
+  put('internal/home/.claude/.credentials.json', JSON.stringify({ claudeAiOauth: { accessToken: TOKEN } }));
+  put('internal/home/.claude/projects/-workspace/s1.jsonl', `${JSON.stringify({ text: `token ${TOKEN} here` })}\n`);
+  put('internal/home/.claude/projects/-workspace/memory/MEMORY.md', '- note\n');
+  put('internal/workspace/app/src/main.ts', 'export {};\n');
+  put('internal/workspace/app/.git/config', '[core]\n');
+  put('internal/workspace/app/node_modules/x/index.js', 'x');
+  put('internal/workspace/app/.gitignore', '*\n');
+  put('internal/workspace/app/.env', `API_TOKEN=${TOKEN}\n`);
+  put('external/claude/history.jsonl', '{}\n');
+});
+afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+describe('snapshot', () => {
+  it('commits the box without secret files, nested .git dirs and regenerable paths', async () => {
+    const r = await snapshot({ boxDir: box, gitDir });
+    expect(r.changed).toBe(true);
+    expect(paths().sort()).toEqual([
+      'external/claude/history.jsonl',
+      'internal/home/.claude/projects/-workspace/memory/MEMORY.md',
+      'internal/home/.claude/projects/-workspace/s1.jsonl',
+      'internal/workspace/app/.gitignore',
+      'internal/workspace/app/src/main.ts',
+    ]);
+    expect(r.secretFiles).toBe(2);
+  });
+
+  it('masks the values of the secret files in every other file, at the same length', async () => {
+    await snapshot({ boxDir: box, gitDir });
+    const stored = show('internal/home/.claude/projects/-workspace/s1.jsonl');
+    const original = readFileSync(join(box, 'internal/home/.claude/projects/-workspace/s1.jsonl'), 'utf8');
+    expect(stored).not.toContain(TOKEN);
+    expect(stored.length).toBe(original.length);
+    expect(() => JSON.parse(stored)).not.toThrow();
+  });
+
+  it('masks known values from outside the box', async () => {
+    const hostSecret = tok('host-', 'only-', 'secret-value-42');
+    put('internal/tmp/log.txt', `leaked ${hostSecret}\n`);
+    await snapshot({ boxDir: box, gitDir, known: [hostSecret] });
+    expect(show('internal/tmp/log.txt')).not.toContain(hostSecret);
+  });
+
+  it('writes nothing new when the box is unchanged, and reads only changed files', async () => {
+    const old = Date.now() - 60_000;
+    const first = await snapshot({ boxDir: box, gitDir, now: () => new Date(old + 120_000) });
+    const again = await snapshot({ boxDir: box, gitDir, now: () => new Date(old + 180_000) });
+    expect(again).toMatchObject({ changed: false, commit: first.commit, read: 0 });
+    put('internal/workspace/app/src/main.ts', 'export const x = 1;\n');
+    const third = await snapshot({ boxDir: box, gitDir });
+    expect(third.changed).toBe(true);
+    expect(third.read).toBe(1);
+    expect(git('rev-parse', `${BRANCH}~1`).trim()).toBe(first.commit);
+  });
+
+  it('records deletions, symlinks as links and the executable bit', async () => {
+    await snapshot({ boxDir: box, gitDir });
+    rmSync(join(box, 'external/claude/history.jsonl'));
+    const outside = join(root, 'outside.txt');
+    writeFileSync(outside, `host file with ${TOKEN}`);
+    symlinkSync(outside, join(box, 'internal/workspace/link'));
+    put('internal/workspace/run.sh', '#!/bin/sh\n');
+    chmodSync(join(box, 'internal/workspace/run.sh'), 0o755);
+    await snapshot({ boxDir: box, gitDir });
+    expect(paths()).not.toContain('external/claude/history.jsonl');
+    expect(tree()).toContain('120000 internal/workspace/link');
+    expect(show('internal/workspace/link')).toBe(outside);
+    expect(tree()).toContain('100755 internal/workspace/run.sh');
+  });
+
+  it('honours the globs in data-exclude', async () => {
+    put('data-exclude', '# big downloads\ninternal/workspace/downloads/**\n');
+    put('internal/workspace/downloads/a.iso', 'iso');
+    await snapshot({ boxDir: box, gitDir });
+    expect(paths()).toContain('data-exclude');
+    expect(paths()).not.toContain('internal/workspace/downloads/a.iso');
+  });
+
+  it('stops on a file over 95 MB and names it, writing nothing', async () => {
+    put('internal/workspace/big.bin', '');
+    truncateSync(join(box, 'internal/workspace/big.bin'), 96 * 1024 * 1024);
+    await expect(snapshot({ boxDir: box, gitDir })).rejects.toMatchObject({ code: 'PRECONDITION', details: { files: ['internal/workspace/big.bin'] } });
+    expect(() => git('rev-parse', '--verify', BRANCH)).toThrow();
+  });
+
+  it('copies a live SQLite database consistently and leaves its -wal file out', async () => {
+    const dbPath = join(box, 'internal/home/state/minions.db');
+    mkdirSync(dirname(dbPath), { recursive: true });
+    const db = new (loadSqlite().DatabaseSync)(dbPath);
+    try {
+      db.exec('PRAGMA journal_mode = WAL; CREATE TABLE t (v TEXT); INSERT INTO t VALUES (\'kept\');');
+      await snapshot({ boxDir: box, gitDir });
+    } finally { db.close(); }
+    expect(paths()).toContain('internal/home/state/minions.db');
+    expect(paths().some((p) => p.endsWith('-wal') || p.endsWith('-shm'))).toBe(false);
+    const copy = join(root, 'copy.db');
+    writeFileSync(copy, execFileSync('git', ['--git-dir', gitDir, 'cat-file', 'blob', `${BRANCH}:internal/home/state/minions.db`]));
+    const back = new (loadSqlite().DatabaseSync)(copy);
+    try { expect(back.prepare('SELECT v FROM t').all()).toEqual([{ v: 'kept' }]); } finally { back.close(); }
+  });
+
+  it('refuses a missing box', async () => {
+    await expect(snapshot({ boxDir: join(root, 'nope'), gitDir })).rejects.toMatchObject({ code: 'PRECONDITION' });
+  });
+});

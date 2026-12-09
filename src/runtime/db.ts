@@ -270,7 +270,7 @@ function suppressSqliteWarning(): void {
   };
 }
 
-function loadSqlite(): typeof import('node:sqlite') {
+export function loadSqlite(): typeof import('node:sqlite') {
   suppressSqliteWarning();
   const mod = process.getBuiltinModule('node:sqlite') as typeof import('node:sqlite') | undefined;
   if (!mod) throw new MinionsError('INCOMPATIBLE_RUNTIME', 'node:sqlite is unavailable in this Node.js build.', 'Use Node.js >= 22.13.');
