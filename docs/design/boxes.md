@@ -91,9 +91,10 @@ the node, the external agent and Docker.
    public branch with exactly the ticked files, as they were shown, and pushes it; the branch's own commits stay
    in the data repository, so a file that was added and removed in between is never published. Never published,
    whatever is ticked: `.claude/`, `MEMORY.md`, `*.jsonl`, logs, `.env` files, `user-data/`, `private/`, browser
-   snapshots and databases, and any file that holds a secret of the project. A file in which something only looks
-   like a token or a password needs the owner's word, for that file, that it is none. Nothing is published when the
-   public branch got commits since the review.
+   snapshots and databases (in any spelling of upper and lower case), a name with control characters, a file too
+   large to check, and any file that holds a secret of the project. A file in which something only looks like a
+   token or a password, and a binary file, whose content cannot be read in the review, need the owner's word for
+   that file. Nothing is published when the public branch got commits since the review.
 4. Masking, as above, before anything is written to git.
 5. Hooks inside the agents (output masking, git hooks) give early feedback; they are not the boundary.
 
@@ -115,9 +116,10 @@ the box and is not part of the data repository, so every machine decides for its
 - In the box, `playwright-mcp --extension --executable-path /usr/local/bin/minions-host-browser` starts a relay on
   a port of the box and asks its "browser" to open the extension's connect page. That stand-in writes the page's
   address to a request file in the box's `/tmp`.
-- The node reads the request (a regular file, opened without following a link), and opens the page in the Chrome
-  profile that has the extension, when the address is exactly the connect page of that extension with a relay on
-  loopback. Any other address is ignored.
+- The node reads the request (a regular file, opened without following a link, its first 8 KiB), and opens the
+  page in the Chrome profile that has the extension, when the address is exactly the connect page of that
+  extension with a relay on loopback. Any other address is ignored, and so is a second request of the same box
+  within three seconds. Whatever else the box puts in the request's place is neither followed nor removed.
 - The box keeps its own network. The node listens on a free port of 127.0.0.1 for one minute, carries connections
   to the relay inside the box through `docker exec`, and puts this port into the page's address.
 - With the extension's token in the box (`PLAYWRIGHT_MCP_EXTENSION_TOKEN`) the extension connects without asking;
@@ -145,7 +147,11 @@ its browser talks to its own node, and that node passes the work on.
   on (B): list them, start and stop the box and agents, save, open terminals. It cannot create or add projects
   there, pair other machines or reach anything else of B's node. B gets nothing on A.
 - A shows a project of B only after the owner added it; requests and terminals for it go from the browser to A's
-  node and from there to B. Either side can forget the other (`minions node unpair`); B then refuses A at once.
+  node and from there to B. Either side can forget the other (`minions node unpair`); B then refuses A at once
+  and ends the terminals A has open.
+- Neither side takes the other's words for more than they are: a code must be a whole code (an empty one pairs
+  nothing), ids and agent names from another machine must look like ids and names before they become part of an
+  address, and its error codes are passed on only when this node knows them.
 
 ## Plan
 ## Plan
