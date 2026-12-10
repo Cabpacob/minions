@@ -196,8 +196,9 @@ GitHub and Claude Code, and prints PASS or FAIL per criterion) and negative chec
 - **1.2 Done: secret files as templates.** Keys and structure stay, every value is masked; SSH keys stay out.
   *Check:* the snapshot holds `.env` with its keys and no value.
 - **1.3 Done: report of what is left out.** `data status` lists the paths and the rule for each. The owner still
-  has to confirm the default exclusions: `node_modules`, `.venv`, `__pycache__`, `.gradle`, `~/.cache`, `~/.npm`
-  and the tool caches of the agents inside the box.
+  has to confirm the default exclusions: `node_modules`, `.venv`, `__pycache__`, `.gradle`, `~/.cache`, `~/.npm`,
+  the tool caches of the agents inside the box, and what Claude Code downloads again by itself (`~/.claude/cache`,
+  the account's skills in `~/.claude/skills/synced`, the plugin catalogs in `~/.claude/plugins/marketplaces`).
 - **1.4 Done: restore.** `minions data restore` rebuilds an empty box from the data repository, fetching it first,
   drops the Claude login file and names the secrets to enter again. *Check:* box A → sync → restore into an empty
   box B → both trees equal byte for byte, apart from masked spans and excluded paths (`test/boxes/restore.test.ts`,
@@ -338,9 +339,20 @@ same on a temporary public repository on GitHub.
 
 ### Stage 7. Moving
 
-`minions project add <URL>` on the new machine restores the box, builds the image, starts the container and asks for
-the secrets named by the templates of 1.2. *Check:* a round trip between two data roots on one machine, comparing
-the trees and continuing an agent's dialog with `--resume`; then on a second machine.
+Done on one machine; a second real machine is open.
+
+`minions project add <owner>/<name>` under another data root clones the main repository, takes the box from the
+data repository, builds the image, starts the container and names the secrets to enter again.
+
+*Result (2026-12-10), with a real private project of the owner:* of 378 files in the box, 377 came back; the one
+left out was the Claude login. Ten files differed from the original: the settings file with the account and its
+three backups, the `.env` and two session keys (templates), and the host agent's session log and two files of a
+downloaded skill (masked values). Every session log of the box, the agents' memory, the settings, the prompt
+history and the file history were identical byte for byte; the repository had the same commit, branch and remote
+and a clean working tree; the image had the project's tools. With a login entered again the agent continued its
+dialog, including what was said in it that day. The rehearsal could push nothing: its remotes were removed first.
+It led to two refinements: a point in time under a secret-sounding key is no longer hidden, and what Claude Code
+downloads again by itself is left out of the snapshots.
 
 ### Stage 8. Acceptance
 
