@@ -6,12 +6,10 @@
 export const INTEGRATION_TESTS: readonly string[] = [
   'test/backlog/backlogmd.test.ts',
   'test/backlog/taskfile.test.ts',
+  'test/boxes/**',
   'test/claude-guard.test.ts',
   'test/core.test.ts',
   'test/dev-channel-spike.test.ts',
-  'test/data/repos.test.ts',
-  'test/data/restore.test.ts',
-  'test/data/snapshot.test.ts',
   'test/dev-self-update.test.ts',
   'test/env-hermetic.test.ts',
   'test/host/auth.test.ts',

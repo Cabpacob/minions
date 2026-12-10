@@ -31,13 +31,14 @@ export function register(program: Command): void {
       const { json } = globalOpts(cmd);
       const ref = await projectForPath(process.cwd());
       const running = (await boxState(ref.projectId).catch(() => null))?.running;
-      const r = await dataSync(ref.projectId, { push: o.push, ...(running ? { inBox: boxGit(ref.projectId) } : {}) });
+      const r = await dataSync(ref.projectId, { push: o.push, repoPath: ref.repoPath, ...(running ? { inBox: boxGit(ref.projectId) } : {}) });
       emit(r, {
         json,
         human: () => `${r.changed ? 'New snapshot' : 'No change since'} ${short(r.commit)}: ${r.files} files, ${r.read} read, ${r.masked} with masked secrets, `
           + `${r.secretFiles} secret files kept as templates, ${r.excluded} excluded paths left out${r.unreadable ? `, ${r.unreadable} unreadable` : ''}.`
           + (r.repos ? `\nRepositories in the box: ${r.repos.repos}, ${r.repos.updated.length} with new commits saved${r.repos.held.map((h) => `\n  held back: ${h.path}: ${h.reason}`).join('')}` : '')
-          + (r.pushed ? `\nPushed to ${r.repository}.` : '\nNot pushed (--no-push).'),
+          + (r.pushed ? `\nPushed to ${r.repository}.` : '\nNot pushed (--no-push).')
+          + (r.code ? `\nBox branches ${r.code.pushed ? 'pushed to' : 'not pushed to'} ${r.code.repository}${r.code.note ? `: ${r.code.note}` : ''}.` : ''),
       });
     }));
 

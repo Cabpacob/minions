@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { Runner, RunResult } from '../../src/core/exec.js';
 import { credentialStoreDir, projectPaths } from '../../src/core/paths.js';
-import { dataInit, dataStatus, dataSync, pushData } from '../../src/data/sync.js';
+import { dataInit, dataStatus, dataSync, pushCode, pushData } from '../../src/data/sync.js';
 import type { snapshot } from '../../src/data/snapshot.js';
 
 const ID = '3f2b8c1e-7d4a-4e9b-9c2f-1a2b3c4d5e6f';
@@ -13,7 +13,7 @@ const ok = (stdout = ''): RunResult => ({ code: 0, stdout, stderr: '' });
 
 let home: string;
 let calls: string[][];
-let state: { visibility: string; origin: string; remotes: string; push: RunResult; ghToken: string };
+let state: { visibility: string; origin: string; remotes: string; push: RunResult; ghToken: string; codeRefs: boolean };
 
 const runner: Runner = async (cmd, args) => {
   calls.push([cmd, ...args]);
@@ -28,6 +28,7 @@ const runner: Runner = async (cmd, args) => {
   if (a.endsWith('remote get-url --push origin')) return state.remotes ? ok(`${DATA_URL}\n`) : { code: 2, stdout: '', stderr: 'no such remote' };
   if (args.at(-1) === 'remote') return ok(state.remotes);
   if (a.includes(' push ')) return state.push;
+  if (a.includes('for-each-ref --count=1')) return ok(state.codeRefs ? 'abc commit refs/heads/code/workspace/repo/main\n' : '');
   if (a.includes('init --bare')) { mkdirSync(args.at(-1)!, { recursive: true }); writeFileSync(join(args.at(-1)!, 'HEAD'), 'ref: refs/heads/main\n'); return ok(); }
   if (a.includes('rev-parse')) return ok('abc1234def\n');
   return ok();
@@ -39,7 +40,7 @@ beforeEach(() => {
   process.env.MINIONS_HOME = home;
   mkdirSync(projectPaths(ID).dir, { recursive: true });
   calls = [];
-  state = { visibility: 'private', origin: 'git@github.com:ada/app.git', remotes: 'origin\n', push: ok(), ghToken: 'gho_hostTokenValue123' };
+  state = { visibility: 'private', origin: 'git@github.com:ada/app.git', remotes: 'origin\n', push: ok(), ghToken: 'gho_hostTokenValue123', codeRefs: true };
 });
 afterEach(() => { delete process.env.MINIONS_HOME; rmSync(home, { recursive: true, force: true }); });
 
@@ -93,6 +94,38 @@ describe('pushData', () => {
   it('reports a rejected push as a conflict', async () => {
     state.push = { code: 1, stdout: '', stderr: '! [rejected] main -> main (fetch first)' };
     await expect(pushData('/data.git', runner)).rejects.toMatchObject({ code: 'CONFLICT' });
+  });
+});
+
+describe('pushCode', () => {
+  it('pushes the box branches to a private main repository, forward only', async () => {
+    expect(await pushCode('/data.git', '/repo', runner)).toEqual({ repository: 'ada/app', pushed: true });
+    const push = calls.find((c) => c.includes('push'))!;
+    expect(push).toEqual(expect.arrayContaining(['git@github.com:ada/app.git', 'refs/heads/code/workspace/repo/*:refs/heads/*', '^refs/heads/code/workspace/repo/_stash']));
+    expect(push.some((a) => a.startsWith('+'))).toBe(false);
+  });
+
+  it('pushes nothing to a public main repository, or when GitHub cannot be asked', async () => {
+    for (const [v, note] of [['public', 'needs an approval'], ['internal', 'visibility is internal'], ['missing', 'visibility is missing'], ['down', 'visibility is unknown']]) {
+      state.visibility = v!;
+      calls = [];
+      expect(await pushCode('/data.git', '/repo', runner)).toMatchObject({ pushed: false, note: expect.stringContaining(note!) });
+      expect(pushed()).toBe(false);
+    }
+  });
+
+  it('names a branch that GitHub has moved on', async () => {
+    state.push = { code: 1, stdout: '', stderr: ' ! [rejected]        refs/heads/code/workspace/repo/main -> main (fetch first)' };
+    expect(await pushCode('/data.git', '/repo', runner)).toMatchObject({ pushed: false, note: expect.stringContaining('other commits on main') });
+  });
+
+  it('has nothing to do without box branches or without a GitHub origin', async () => {
+    state.codeRefs = false;
+    expect(await pushCode('/data.git', '/repo', runner)).toBeNull();
+    state.codeRefs = true;
+    state.origin = 'https://gitlab.com/ada/app.git';
+    expect(await pushCode('/data.git', '/repo', runner)).toBeNull();
+    expect(pushed()).toBe(false);
   });
 });
 

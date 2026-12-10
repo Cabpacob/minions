@@ -12,7 +12,11 @@ import { exportRepos, type BoxGit, type ReposResult } from './repos.js';
 import { boxSecrets, BRANCH, ensureDataRepo, readExcludes, snapshot, type SnapshotResult } from './snapshot.js';
 
 export interface DataDeps { runner?: Runner; snapshot?: typeof snapshot; now?: () => Date }
-export interface SyncRecord extends Partial<SnapshotResult> { at: string; pushed?: boolean; repos?: ReposResult; error?: { code: string; message: string } }
+export interface CodePush { repository: string; pushed: boolean; note?: string }
+export interface SyncRecord extends Partial<SnapshotResult> { at: string; pushed?: boolean; repos?: ReposResult; code?: CodePush; error?: { code: string; message: string } }
+
+// The project's own clone inside the box, as its code refs are named in the data repository.
+export const PROJECT_CODE = 'code/workspace/repo';
 
 const STATUS = 'minions-sync.json';
 const LOCK = 'minions-sync.lock';
@@ -96,7 +100,21 @@ export async function pushData(gitDir: string, runner: Runner = run): Promise<st
   return fullName(repo);
 }
 
-export async function dataSync(projectId: string, o: DataDeps & { push?: boolean; inBox?: BoxGit } = {}): Promise<SyncRecord & { repository?: string }> {
+// The branches of the project's clone in the box go to the main repository by themselves only when GitHub says it
+// is private, and only forward: a branch that GitHub has moved on is left alone and named.
+export async function pushCode(gitDir: string, repoPath: string, runner: Runner = run): Promise<CodePush | null> {
+  const main = parseGithubUrl((await runner('git', ['-C', repoPath, 'remote', 'get-url', 'origin'], { allowFailure: true })).stdout);
+  if (!main || !(await git(runner, gitDir, ['for-each-ref', '--count=1', `refs/heads/${PROJECT_CODE}/`], true)).stdout.trim()) return null;
+  const repository = fullName(main);
+  const seen = await visibility(main, runner).catch(() => 'unknown' as const);
+  if (seen !== 'private') return { repository, pushed: false, note: seen === 'public' ? 'the repository is public: publishing needs an approval' : `its visibility is ${seen}` };
+  const r = await git(runner, gitDir, ['push', '--quiet', sshUrl(main), `refs/heads/${PROJECT_CODE}/*:refs/heads/*`, `^refs/heads/${PROJECT_CODE}/_stash`, `refs/tags/${PROJECT_CODE}/*:refs/tags/*`], true);
+  if (r.code === 0) return { repository, pushed: true };
+  const rejected = [...r.stderr.matchAll(/! \[rejected\]\s+\S+ -> (\S+)/g)].map((m) => m[1]);
+  return { repository, pushed: false, note: rejected.length ? `GitHub has other commits on ${rejected.join(', ')}; bring them into the box with \`minions box push\`` : r.stderr.trim().slice(-200) };
+}
+
+export async function dataSync(projectId: string, o: DataDeps & { push?: boolean; inBox?: BoxGit; repoPath?: string } = {}): Promise<SyncRecord & { repository?: string }> {
   const runner = o.runner ?? run;
   const paths = projectPaths(projectId);
   const at = (o.now ?? (() => new Date()))().toISOString();
@@ -115,6 +133,7 @@ export async function dataSync(projectId: string, o: DataDeps & { push?: boolean
     if (o.push !== false) {
       repository = await pushData(paths.dataGitDir, runner);
       record.pushed = true;
+      if (o.repoPath) record.code = (await pushCode(paths.dataGitDir, o.repoPath, runner)) ?? undefined;
     }
     return { ...record, ...(repository ? { repository } : {}) };
   } catch (e) {

@@ -158,7 +158,7 @@ GitHub and Claude Code, and prints PASS or FAIL per criterion) and negative chec
   and the tool caches of the agents inside the box.
 - **1.4 Done: restore.** `minions data restore` rebuilds an empty box from the data repository, fetching it first,
   drops the Claude login file and names the secrets to enter again. *Check:* box A → sync → restore into an empty
-  box B → both trees equal byte for byte, apart from masked spans and excluded paths (`test/data/restore.test.ts`,
+  box B → both trees equal byte for byte, apart from masked spans and excluded paths (`test/boxes/restore.test.ts`,
   with `.gitattributes`, CRLF, binary, executable and symlink entries).
 - **1.5 Automatic runs.** Every 30 minutes; at the end of an agent session and before the box stops (wired in stage
   2). *Check:* a fake clock in tests; live, a commit reaches GitHub within a minute of stopping the box.
@@ -173,15 +173,17 @@ GitHub and Claude Code, and prints PASS or FAIL per criterion) and negative chec
   read-only root. *Check:* `scripts/check-box.sh`, 30 criteria: `docker inspect` shows each property, a write
   outside `box/internal` fails, `docker diff` is empty, the project's layer is there, the box survives a new
   container.
-- **2.4 Project code.** The box has its own clone and exchanges git bundles with the host. Done: `box up` seeds
-  the clone at `/workspace/repo` from the owner's checkout, with the owner's git identity. Open: the node pushes
-  agent branches to the main repository only when GitHub says it is private; nothing goes to a public one before
-  stage 6.
+- **2.4 Done: project code.** The box has its own clone and exchanges git bundles with the host: `box up` seeds
+  the clone at `/workspace/repo` from the owner's checkout, `box pull` brings its branches into the checkout as
+  `box/<branch>`, `box push` sends the checkout's branches into it as `host/<branch>`. A sync pushes the clone's
+  branches to the main repository, forward only, when GitHub says it is private; nothing goes to a public one
+  before stage 6. *Check:* `scripts/check-box.sh` (pull, push) and `scripts/check-data.sh` (a branch reaches a
+  private main repository on GitHub and does not reach a public one).
 - **2.5 Done: unpushed commits** of every repository inside the box go to the data repository as `code/*`
   branches, through a bundle that git inside the box writes; a repository whose new commits hold a known secret
   value is held back, since a commit cannot be masked. A restore rebuilds each repository and takes back from its
   history the files that the snapshot only masked. *Check:* an unpushed commit and an uncommitted edit survive
-  sync → restore (`test/data/repos.test.ts`, and live in `scripts/check-box.sh`). Not covered: submodules, and
+  sync → restore (`test/boxes/repos.test.ts`, and live in `scripts/check-box.sh`). Not covered: submodules, and
   secrets that only a pattern would recognise (those pass with the commit).
 - **2.6 The minions team inside, as an option per project.** Trust and bypass prompts answered in advance, a
   cheaper coordinator model by default, the worker token handed over by the node. *Check:* the coordinator makes a

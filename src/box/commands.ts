@@ -9,6 +9,7 @@ import { exists } from '../core/fsutil.js';
 import { projectForPath } from '../host/registry.js';
 import { agentList, agentNew, agentStart, agentStop, attachArgs } from './agents.js';
 import { boxDown, boxGit, boxState, boxUp, containerName } from './box.js';
+import { boxPull, boxPush } from './exchange.js';
 
 export function register(program: Command): void {
   const box = program.command('box')
@@ -38,7 +39,7 @@ export function register(program: Command): void {
       if (data && (await boxState(ref.projectId))?.running) await dataSync(ref.projectId, { push: false, inBox: boxGit(ref.projectId) }).catch(() => undefined);
       const r = await boxDown(ref.projectId);
       let sync: string | undefined;
-      if (data) sync = await dataSync(ref.projectId).then((s) => `data synced${s.pushed ? ' and pushed' : ''}`, (e: Error) => `data sync failed: ${e.message}`);
+      if (data) sync = await dataSync(ref.projectId, { repoPath: ref.repoPath }).then((s) => `data synced${s.pushed ? ' and pushed' : ''}`, (e: Error) => `data sync failed: ${e.message}`);
       emit({ ...r, sync }, { json, human: () => `${r.name}: ${r.stopped ? 'stopped' : 'was not running'}${sync ? `; ${sync}` : ''}.` });
     }));
 
@@ -51,6 +52,26 @@ export function register(program: Command): void {
       const s = await boxState(ref.projectId);
       const r = { name: containerName(ref.projectId), state: s ? (s.running ? 'running' : 'stopped') : 'missing', image: s?.image ?? null, boxDir: projectPaths(ref.projectId).boxDir };
       emit(r, { json, human: () => `${r.name}: ${r.state}${r.image ? ` on ${r.image}` : ''}\nBox: ${r.boxDir}` });
+    }));
+
+  box.command('pull')
+    .description('Fetch the branches of the project clone in the box into this checkout as box/<branch> (nothing else here changes)')
+    .action(action(async (_o: unknown, cmd: Command) => {
+      requireMode('host');
+      const { json } = globalOpts(cmd);
+      const ref = await projectForPath(process.cwd());
+      const r = await boxPull(ref.projectId, ref.repoPath);
+      emit(r, { json, human: () => (r.branches.length ? `Fetched from the box: ${r.branches.join(', ')}. Merge one with \`git merge ${r.branches[0]}\`.` : 'The box has no commits to fetch yet.') });
+    }));
+
+  box.command('push')
+    .description('Send the branches and tags of this checkout into the project clone in the box as host/<branch> (the agents merge them there)')
+    .action(action(async (_o: unknown, cmd: Command) => {
+      requireMode('host');
+      const { json } = globalOpts(cmd);
+      const ref = await projectForPath(process.cwd());
+      const r = await boxPush(ref.projectId, ref.repoPath);
+      emit(r, { json, human: () => `Sent to the box: ${r.branches.join(', ') || 'nothing'}.` });
     }));
 
   const agent = program.command('agent')

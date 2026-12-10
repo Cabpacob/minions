@@ -2,9 +2,10 @@
 # Live check of the data sync (docs/design/boxes.md, step 0.4): real git, real GitHub, the built CLI.
 # It creates one temporary PRIVATE repository on the account `gh` is logged in to, pushes a snapshot of a
 # sample box to it, clones it back and checks the content, then checks that a public or missing push target
-# is refused. The repository is deleted at the end when the gh token has the delete_repo scope; otherwise its
-# name is printed. Prints PASS or FAIL per criterion and exits non-zero on any FAIL.
-# MINIONS_CHECK_REPO=<name> reuses the repository <name>-data that an earlier run left behind.
+# is refused. It also creates a private main repository <name> and checks that box branches reach it, and that
+# they do not reach a public one. Both repositories are deleted at the end when the gh token has the delete_repo
+# scope; otherwise their names are printed. Prints PASS or FAIL per criterion and exits non-zero on any FAIL.
+# MINIONS_CHECK_REPO=<name> reuses the repositories <name> and <name>-data that an earlier run left behind.
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -23,8 +24,10 @@ fail() { echo "FAIL  $1"; FAILED=1; }
 check() { if eval "$2" >/dev/null 2>&1; then pass "$1"; else fail "$1"; fi; }
 cleanup() {
   rm -rf "$TMP"
-  if gh repo delete "$DATA" --yes >/dev/null 2>&1; then echo "deleted $DATA"
-  elif gh api "repos/$DATA" >/dev/null 2>&1; then echo "LEFT ON GITHUB, delete it by hand: $DATA"; fi
+  for r in "$DATA" "$OWNER/$NAME"; do
+    if gh repo delete "$r" --yes >/dev/null 2>&1; then echo "deleted $r"
+    elif gh api "repos/$r" >/dev/null 2>&1; then echo "LEFT ON GITHUB, delete it by hand: $r"; fi
+  done
 }
 trap cleanup EXIT
 
@@ -80,6 +83,18 @@ check "the restored box has the .env template and no Claude login file" "grep -q
 
 echo 'export const changed = 1;' > "$BOX/internal/workspace/app/main.ts"
 check "a second sync pushes the change" "$CLI data sync && git -C $CLONE pull -q && grep -q changed $CLONE/internal/workspace/app/main.ts"
+
+# Box branches: a branch of the project clone (stood in for here by a code ref) reaches a private main repository
+# and does not reach a public one.
+gh api "repos/$OWNER/$NAME" >/dev/null 2>&1 || gh repo create "$OWNER/$NAME" --private --description "minions live check (temporary)" >/dev/null
+BR="check-$(node -e 'console.log(crypto.randomBytes(3).toString("hex"))')"
+WORK="$TMP/work"
+git init -q "$WORK" && echo code > "$WORK/code.txt" && git -C "$WORK" add code.txt && git -C "$WORK" -c user.name=check -c user.email=check@example.invalid commit -q -m "box work"
+git --git-dir "$MINIONS_HOME/projects/$ID/data.git" fetch -q "$WORK" "+HEAD:refs/heads/code/workspace/repo/$BR"
+check "sync pushes a box branch to the private main repository" "$CLI data sync | grep -q 'Box branches pushed to $OWNER/$NAME' && git ls-remote git@github.com:$OWNER/$NAME.git refs/heads/$BR | grep -q $BR"
+git -C "$REPO" remote set-url origin git@github.com:octocat/Hello-World.git
+check "nothing goes to a public main repository" "$CLI data sync | grep -q 'Box branches not pushed to octocat/Hello-World: the repository is public' && ! git ls-remote git@github.com:octocat/Hello-World.git | grep -q $BR"
+git -C "$REPO" remote set-url origin "git@github.com:$OWNER/$NAME.git"
 
 # Negative: a push target that is public, or missing, is refused before git push runs (exit code 3, POLICY_DENIED).
 GITDIR="$MINIONS_HOME/projects/$ID/data.git"

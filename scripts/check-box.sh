@@ -97,6 +97,9 @@ DATA="$MINIONS_HOME/projects/$ID/data.git"
 in_box sh -c 'cd /workspace/repo && echo work > from-box.txt && git add . && git commit -q -m "from the box" && echo draft > draft.txt'
 check "data sync saves the box repository's new commit" "$CLI data sync --no-push | grep -q '1 with new commits saved'"
 check "the data repository has it as a code ref" "[ \"\$(git --git-dir $DATA rev-parse refs/heads/code/workspace/repo/$BRANCH)\" = \"\$(in_box git -C /workspace/repo rev-parse HEAD)\" ]"
+check "box pull brings the box commit into the checkout as box/<branch>" "$CLI box pull | grep -q box/$BRANCH && [ \"\$(git -C $REPO log -1 --format=%s box/$BRANCH)\" = 'from the box' ]"
+echo host > "$REPO/host.txt" && git -C "$REPO" add host.txt && git -C "$REPO" -c user.name=check -c user.email=check@example.invalid commit -q -m "from the host"
+check "box push sends a checkout commit into the box as host/<branch>" "$CLI box push | grep -q host/$BRANCH && [ \"\$(in_box git -C /workspace/repo log -1 --format=%s host/$BRANCH)\" = 'from the host' ]"
 
 if [ "$KEEP" = 0 ]; then
   check "box down removes the container" "$CLI box down && ! docker container inspect $NAME"
