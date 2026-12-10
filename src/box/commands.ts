@@ -9,7 +9,7 @@ import { dataSync } from '../data/sync.js';
 import { exists } from '../core/fsutil.js';
 import { registerPublish } from '../data/publish-cli.js';
 import { projectForPath } from '../host/registry.js';
-import { agentList, agentNew, agentStart, agentStop, attachArgs } from './agents.js';
+import { agentList, agentNew, agentRemove, agentStart, agentStop, attachArgs } from './agents.js';
 import { boxDown, boxGit, boxState, boxUp, containerName } from './box.js';
 import { boxPull, boxPush } from './exchange.js';
 import { externalAttachArgs, externalRunning, externalStart, externalStop } from './external.js';
@@ -165,5 +165,15 @@ export function register(program: Command): void {
       const ref = await projectForPath(process.cwd());
       const r = await agentStop(ref.projectId, name);
       emit(r, { json, human: () => `${r.name}: ${r.stopped ? 'stopped' : 'was not running'}.` });
+    }));
+
+  agent.command('remove <name>')
+    .description('Take an agent off the list, stopping it first; its dialog stays in the box and can be continued from another agent with /resume')
+    .action(action(async (name: string, _o: unknown, cmd: Command) => {
+      requireMode('host');
+      const { json } = globalOpts(cmd);
+      const ref = await projectForPath(process.cwd());
+      const r = await agentRemove(ref.projectId, name);
+      emit(r, { json, human: () => `${r.name}: removed from the list.` });
     }));
 }

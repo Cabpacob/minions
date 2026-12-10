@@ -77,3 +77,12 @@ export async function agentStop(projectId: string, name: string, o: AgentDeps = 
   if (was) await runner('docker', tmux(projectId, ['kill-session', '-t', `=${name}`]));
   return { name, stopped: was };
 }
+
+/** Takes an agent off the list, stopping it first. Its dialog stays in the box and can be continued with /resume. */
+export async function agentRemove(projectId: string, name: string, o: AgentDeps = {}) {
+  const stopped = await agentStop(projectId, name, o);
+  const reg = await load(projectId);
+  delete reg.agents[name];
+  await atomicWrite(registryPath(projectId), `${JSON.stringify(reg, null, 2)}\n`, { mode: 0o600 });
+  return { name, removed: true, stopped: stopped.stopped };
+}

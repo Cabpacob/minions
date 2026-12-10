@@ -4,7 +4,7 @@ import { randomBytes } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { extname, join } from 'node:path';
-import { agentList, agentNew, agentStart, agentStop } from '../box/agents.js';
+import { agentList, agentNew, agentRemove, agentStart, agentStop } from '../box/agents.js';
 import { boxDown, boxGit, boxState, boxUp } from '../box/box.js';
 import { externalRunning, externalStart, externalStop } from '../box/external.js';
 import { MinionsError } from '../core/errors.js';
@@ -123,6 +123,7 @@ async function api(method: string, path: string[], req: IncomingMessage): Promis
   if (what === 'agents' && !name) return agentNew(id, String((await body(req)).name ?? '') || undefined);
   if (what === 'agents' && name && verb === 'start') return agentStart(id, name);
   if (what === 'agents' && name && verb === 'stop') return agentStop(id, name);
+  if (what === 'agents' && name && verb === 'remove') return agentRemove(id, name);
   throw new MinionsError('NOT_FOUND', 'No such address.');
 }
 

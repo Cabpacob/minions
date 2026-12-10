@@ -1,10 +1,10 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { Runner, RunResult } from '../../src/core/exec.js';
 import { projectPaths } from '../../src/core/paths.js';
-import { agentList, agentNew, agentStart, agentStop, attachArgs } from '../../src/box/agents.js';
+import { agentList, agentNew, agentRemove, agentStart, agentStop, attachArgs } from '../../src/box/agents.js';
 
 const ID = '3f2b8c1e-7d4a-4e9b-9c2f-1a2b3c4d5e6f';
 const ok = (stdout = ''): RunResult => ({ code: 0, stdout, stderr: '' });
@@ -39,6 +39,22 @@ describe('agents', () => {
     expect(new Set(ids).size).toBe(3);
     expect(started()[0]).toEqual(expect.arrayContaining(['-s', 'agent-1', '-c', '/workspace/repo', 'claude', '--mcp-config', '/etc/minions/mcp.json', '--session-id']));
     expect((await agentList(ID, { runner })).map((a) => `${a.name} ${a.running}`)).toEqual(['agent-1 true', 'agent-2 true', 'docs true']);
+  });
+
+  it('takes an agent off the list, stopping it first, and keeps its dialog', async () => {
+    await agentNew(ID, 'a', { runner });
+    await agentNew(ID, 'b', { runner });
+    const dir = join(projectPaths(ID).boxDir, 'internal', 'home', '.claude', 'projects', '-workspace-repo');
+    mkdirSync(dir, { recursive: true });
+    const dialog = join(dir, `${started()[0]!.at(-1)!}.jsonl`);
+    writeFileSync(dialog, '{}\n');
+    expect(await agentRemove(ID, 'a', { runner })).toEqual({ name: 'a', removed: true, stopped: true });
+    expect((await agentList(ID, { runner })).map((x) => x.name)).toEqual(['b']);
+    expect(state.sessions.has('a')).toBe(false);
+    expect(existsSync(dialog)).toBe(true);
+    await expect(agentRemove(ID, 'a', { runner })).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    // The name is free again.
+    expect(await agentNew(ID, 'a', { runner })).toMatchObject({ name: 'a', resumed: false });
   });
 
   it('continues the dialog of an agent that has one, after its session is gone', async () => {

@@ -17,12 +17,12 @@ export const externalAttachArgs = (projectId: string) => tmux(projectId, ['attac
 // What the agent may run outside its sandbox, and without a prompt: the commands that manage its own box, through
 // a `minions` at a fixed path. A PATH lookup would not do: the agent could put another program of that name first.
 export const externalCommands = (minions: string) => ['box up', 'box down', 'box status', 'box rebuild', 'box pull', 'box push',
-  'agent list', 'agent new', 'agent new *', 'agent start *', 'agent stop *', 'data status', 'data sync'].map((c) => `${minions} ${c}`);
+  'agent list', 'agent new', 'agent new *', 'agent start *', 'agent stop *', 'agent remove *', 'data status', 'data sync'].map((c) => `${minions} ${c}`);
 
 const prompt = (minions: string) => [
   'You are the external agent of a minions project: you run on the host, in the project root.',
   `Internal agents work inside the project's container (its box). Manage it with \`${minions} box up|down|status|rebuild|pull|push\`,`,
-  `\`${minions} agent list|new|start|stop\` and \`${minions} data status|sync\`. Call it by exactly this path: only then does it run outside your sandbox.`,
+  `\`${minions} agent list|new|start|stop|remove\` and \`${minions} data status|sync\`. Call it by exactly this path: only then does it run outside your sandbox.`,
   'You cannot push to a remote, reach Docker or read keys, and you do not need to: the node saves and pushes.',
 ].join(' ');
 

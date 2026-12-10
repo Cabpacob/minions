@@ -63,11 +63,19 @@ function ago(iso: string | null): string {
   return min < 1 ? 'saved just now' : min < 60 ? `saved ${min} min ago` : min < 1440 ? `saved ${Math.round(min / 60)} h ago` : `saved ${Math.round(min / 1440)} d ago`;
 }
 
-function agentRow(p: Project, name: string, running: boolean, where: string, stop: (() => Promise<unknown>) | null): HTMLElement {
+function agentRow(p: Project, name: string, running: boolean, where: string, stop: (() => Promise<unknown>) | null, remove?: () => Promise<unknown>): HTMLElement {
   const open = el('button', { class: 'agent', title: `Open the terminal of ${name}`, onclick: () => openTab(p, name) },
     el('span', { class: `lamp${running ? ' on' : ''}` }), el('span', { class: 'name' }, name), el('span', { class: 'where' }, where));
   const row = el('div', { class: 'row' }, open);
   if (running && stop) row.append(el('button', { class: 'stop', title: `Stop ${name}`, onclick: () => act(`${keyOf(p)}/${name}`, stop) }, 'stop'));
+  if (!running && remove) {
+    row.append(el('button', { class: 'stop', title: `Take ${name} off the list`, onclick: () => {
+      if (!confirm(`Take ${name} off the list? Its dialog stays in the box: another agent can continue it with /resume.`)) return;
+      const tab = tabs.find((t) => t.key === `${keyOf(p)}/${name}`);
+      if (tab) closeTab(tab);
+      void act(`${keyOf(p)}/${name}`, remove);
+    } }, 'remove'));
+  }
   return row;
 }
 
@@ -88,7 +96,7 @@ function projectBlock(p: Project): HTMLElement {
   if (p.publish) controls.append(el('button', { disabled: working, title: 'Review what the box has that the public repository does not, and publish what you choose', onclick: () => { void publishDialog(p); } }, 'Publish…'));
   const inside = el('div', { class: 'inside' });
   if (up) {
-    for (const a of p.agents) inside.append(agentRow(p, a.name, a.running, '', () => call('POST', `${at(p)}/agents/${a.name}/stop`)));
+    for (const a of p.agents) inside.append(agentRow(p, a.name, a.running, '', () => call('POST', `${at(p)}/agents/${a.name}/stop`), () => call('POST', `${at(p)}/agents/${a.name}/remove`)));
     inside.append(el('button', { class: 'agent new-agent', disabled: working, onclick: () => act(id, async () => { const r = await call<{ name: string }>('POST', `${at(p)}/agents`, {}); openTab(p, r.name); }) }, '+ New agent'));
   } else {
     inside.append(el('p', { class: 'hint' }, p.agents.length ? `${p.agents.length} agent${p.agents.length > 1 ? 's' : ''} wait for the box to start.` : 'Start the box to create agents in it.'));
