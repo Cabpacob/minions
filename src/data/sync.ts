@@ -14,7 +14,8 @@ import { boxSecrets, BRANCH, ensureDataRepo, readExcludes, snapshot, type Snapsh
 
 export interface DataDeps { runner?: Runner; snapshot?: typeof snapshot; now?: () => Date }
 export interface CodePush { repository: string; pushed: boolean; note?: string }
-export interface SyncRecord extends Partial<SnapshotResult> { at: string; pushed?: boolean; repos?: ReposResult; code?: CodePush; error?: { code: string; message: string } }
+export interface Followed { branch: string; updated: boolean; note?: string }
+export interface SyncRecord extends Partial<SnapshotResult> { at: string; pushed?: boolean; repos?: ReposResult; code?: CodePush; checkout?: Followed; error?: { code: string; message: string } }
 
 // The project's own clone inside the box, as its code refs are named in the data repository.
 export const PROJECT_CODE = 'code/workspace/repo';
@@ -128,6 +129,22 @@ export async function pushCode(gitDir: string, repoPath: string, runner: Runner 
   return { repository, pushed: false, note: rejected.length ? `GitHub has other commits on ${rejected.join(', ')}; bring them into the box with \`minions box push\`` : r.stderr.trim().slice(-200) };
 }
 
+// The owner's checkout follows its branch in the box when that takes nothing away from it: the same branch is
+// checked out, nothing is uncommitted, and the box's branch only adds commits. Otherwise it is left as it is.
+export async function followBox(gitDir: string, repoPath: string, runner: Runner = run): Promise<Followed | null> {
+  const here = (args: string[]) => runner('git', ['-C', repoPath, ...args], { allowFailure: true, timeoutMs: GIT_TIMEOUT_MS, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } });
+  const branch = (await here(['symbolic-ref', '--quiet', '--short', 'HEAD'])).stdout.trim();
+  if (!branch) return null;
+  const tip = (await git(runner, gitDir, ['rev-parse', '--verify', '--quiet', `refs/heads/${PROJECT_CODE}/${branch}^{commit}`], true)).stdout.trim();
+  if (!tip) return null;
+  if (tip === (await here(['rev-parse', '--verify', '--quiet', 'HEAD^{commit}'])).stdout.trim()) return { branch, updated: false };
+  if ((await here(['status', '--porcelain', '--untracked-files=no'])).stdout.trim()) return { branch, updated: false, note: 'the checkout has uncommitted changes' };
+  await here(['fetch', '--quiet', '--no-tags', gitDir, `+refs/heads/${PROJECT_CODE}/${branch}:refs/remotes/box/${branch}`]);
+  if ((await here(['merge-base', '--is-ancestor', 'HEAD', tip])).code !== 0) return { branch, updated: false, note: 'the checkout has commits the box does not have' };
+  const merged = await here(['merge', '--quiet', '--ff-only', tip]);
+  return merged.code === 0 ? { branch, updated: true } : { branch, updated: false, note: merged.stderr.trim().split('\n')[0]?.slice(0, 200) ?? 'git could not fast-forward' };
+}
+
 export async function dataSync(projectId: string, o: DataDeps & { push?: boolean; inBox?: BoxGit; repoPath?: string } = {}): Promise<SyncRecord & { repository?: string }> {
   const runner = o.runner ?? run;
   const paths = projectPaths(projectId);
@@ -151,6 +168,9 @@ export async function dataSync(projectId: string, o: DataDeps & { push?: boolean
       repository = await pushData(paths.dataGitDir, runner);
       record.pushed = true;
       if (o.repoPath) record.code = (await pushCode(paths.dataGitDir, o.repoPath, runner)) ?? undefined;
+      // What went to the private main repository is what the owner's folder shows, too. A public project's checkout
+      // stays at what is public.
+      if (o.repoPath && record.code?.pushed) record.checkout = (await followBox(paths.dataGitDir, o.repoPath, runner)) ?? undefined;
     }
     return { ...record, ...(repository ? { repository } : {}) };
   } catch (e) {

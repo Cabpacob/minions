@@ -74,6 +74,10 @@ the node, the external agent and Docker.
 - The node pushes only after the GitHub API says the data repository is private. An error, `public` or
   `internal` refuses the push.
 - A sync runs every 30 minutes, at the end of an agent session and before the box stops.
+- After a sync has pushed the box's branches to a private main repository, the owner's checkout follows the branch
+  it has checked out, when that takes nothing from it: nothing uncommitted, no commits of its own, no file of the
+  owner's in the way. So the project's folder on the host shows what the agents in the box committed. With a public
+  main repository the checkout stays at what is public.
 
 ## Privacy layers
 

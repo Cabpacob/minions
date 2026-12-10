@@ -41,7 +41,8 @@ export function register(program: Command): void {
           + `${r.secretFiles} secret files kept as templates, ${r.excluded} excluded paths left out${r.unreadable ? `, ${r.unreadable} unreadable` : ''}.`
           + (r.repos ? `\nRepositories in the box: ${r.repos.repos}, ${r.repos.updated.length} with new commits saved${r.repos.held.map((h) => `\n  held back: ${h.path}: ${h.reason}`).join('')}` : '')
           + (r.pushed ? `\nPushed to ${r.repository}.` : '\nNot pushed (--no-push).')
-          + (r.code ? `\nBox branches ${r.code.pushed ? 'pushed to' : 'not pushed to'} ${r.code.repository}${r.code.note ? `: ${r.code.note}` : ''}.` : ''),
+          + (r.code ? `\nBox branches ${r.code.pushed ? 'pushed to' : 'not pushed to'} ${r.code.repository}${r.code.note ? `: ${r.code.note}` : ''}.` : '')
+          + (r.checkout?.updated ? `\nThis checkout was moved forward to the box's ${r.checkout.branch}.` : r.checkout?.note ? `\nThis checkout was left as it is: ${r.checkout.note}.` : ''),
       });
     }));
 
