@@ -32,6 +32,7 @@ the repository).
 | `minions agent external` twice (or click `external` twice in the UI). | One session; the second time it is found running. It runs in the project folder on the host. | `check-box.sh`; in the UI on a real project. |
 | `minions agent new` three times, `minions agent list`. | `agent-1`, `agent-2`, `agent-3`, each a Claude Code session in `/workspace/repo` inside the container. | `check-box.sh`, `check-node.sh`. |
 | `docker inspect minions-box-<id>`. | Read-only root, no capabilities, no Docker socket, the box's own network; every writable path is under the box directory on the host. | `check-box.sh`. |
+| `minions box team on` in a terminal, with a token of `claude setup-token`; in the web UI open `coordinator` and ask for a small change; later `minions box pull`. **By hand; it uses the model.** | The coordinator answers without asking Claude Code's first-run questions; `workers` shows a worker start and end; the change is a commit on `box/<branch>` of the checkout. | Live in a box on 2026-12-10: a task went through engineer, check, reviewer and merge in 45 seconds, and the save brought it to the host; `test/box/team.test.ts`. |
 
 ## 4. Everything in the container reaches git, and only what is not private reaches a public repository
 
@@ -65,5 +66,4 @@ the repository).
 ## Open
 
 - Two real machines for section 1, and a temporary public repository on GitHub for section 4: both need the owner.
-- The optional minions team inside a box (step 2.6 of the plan) is not built.
 - The owner's review of a sample of masked session data, and of the default exclusions (plan, steps 0.5 and 1.3).

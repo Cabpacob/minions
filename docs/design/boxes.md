@@ -45,9 +45,11 @@ the node, the external agent and Docker.
 - The project's image is `.minions/Dockerfile` in the main repository (`FROM` the minions box image), built by the
   node.
 - Internal agents are plain Claude Code sessions in tmux inside the box. The minions team (coordinator, backlog,
-  headless workers) is an option per project, off by default: it pays off for long unattended work on a code
-  project and costs many administrative model calls on a small task. With it on, the coordinator is one more
-  interactive agent and headless workers are shown as read-only logs.
+  headless workers) is an option per project, off by default (`minions box team on`): it pays off for long
+  unattended work on a code project and costs many administrative model calls on a small task. With it on, the
+  coordinator is one more interactive agent, and the log of the workers' dispatcher is a terminal that only shows.
+  The team works in a clone of its own inside the box; what it lands on the base branch is brought into the
+  project's clone before every save (a fast-forward of a clean clone, nothing else) and travels on from there.
 - **Claude authentication.** Interactive agents (the coordinator, the owner's internal agents, the external agent)
   run on a full `/login`: one per box, kept in the box and never in git. The owner uses Remote Control on them at
   times, and a long-lived token (`claude setup-token`, `CLAUDE_CODE_OAUTH_TOKEN`) cannot do that: it is limited to
@@ -232,9 +234,19 @@ GitHub and Claude Code, and prints PASS or FAIL per criterion) and negative chec
   history the files that the snapshot only masked. *Check:* an unpushed commit and an uncommitted edit survive
   sync → restore (`test/boxes/repos.test.ts`, and live in `scripts/check-box.sh`). Not covered: submodules, and
   secrets that only a pattern would recognise (those pass with the commit).
-- **2.6 The minions team inside, as an option per project** (moved behind stage 4: it is optional). Trust and bypass prompts answered in advance, a
-  cheaper coordinator model by default, the worker token handed over by the node. *Check:* the coordinator makes a
-  small change and the commit reaches the host.
+- **2.6 Done: the minions team inside, as an option per project.** `minions box team on|off` (`src/box/team.ts`).
+  Turning it on sets the team's runtime up inside the box on first use (`minions init`, so no system service is
+  touched), turns its own sandbox off (the box is the sandbox), gives the coordinator a cheaper model, hands the
+  workers' token over on standard input, answers Claude Code's question about the team's folders in advance, and
+  starts the coordinator in its tmux session. The owner gives the token of `claude setup-token` once; it is kept
+  on the host and never reaches a snapshot. *Check:* the coordinator makes a small change and the commit reaches
+  the host. *Result (2026-12-10):* live in a box, the coordinator came up with no question asked; one sentence to
+  it became a task, an engineer on the smallest model committed it, the check and a reviewer passed it and the
+  team merged it into its base branch, in 45 seconds; the next save brought the commit into the project's clone
+  and the data repository, and `minions box pull` into the checkout on the host. The workers' token and the Claude
+  login were searched in the snapshot: none. The coordinator and the workers' log opened as tabs in the web UI.
+  A first run ended without a result when the account's usage limit was reached mid-task; the team's own retry
+  finished it once the limit was lifted.
 - **2.7 Done: internal agents:** `minions agent new|list|start|attach|stop`. *Check:* three agents run at once; each
   dialog continues with `--resume` after a box restart; Remote Control connects from an internal agent.
   *Result (2026-12-10):* in a box with the owner's login three agents ran at once, an agent recalled a word after
@@ -288,8 +300,8 @@ Done:
   and a terminal also its own origin, and all but the static page the session cookie. The node syncs every
   project every 30 minutes and, at most every 5 minutes, after an agent's turn (the request file of step 2.9).
 - **4.2 Terminal bridge:** WebSocket, a pseudo-terminal (`@lydell/node-pty`, prebuilt), `tmux attach`; opening
-  a terminal starts the agent when it is stopped; the browser sends Alt+Enter for Shift+Enter. Open: headless
-  workers as read-only logs (with the team, step 2.6).
+  a terminal starts the agent when it is stopped; the browser sends Alt+Enter for Shift+Enter. The team's
+  workers are shown through the log of their dispatcher, as a terminal that takes no input.
 - **4.3 UI** (`web/`, plain TypeScript bundled with xterm.js): each project is drawn as its box, the external
   agent outside the border and the internal agents inside it; terminals in tabs; dialogs to create and to add a
   project, with the approval of a public project's first files.
