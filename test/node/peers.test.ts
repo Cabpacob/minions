@@ -111,6 +111,25 @@ describe('pairing, on the machine that holds the projects', () => {
     expect(await loadPeers()).toEqual({});
   });
 
+  it('never takes an empty or misshapen code, also when a machine sent the proof that goes with it', async () => {
+    const rogue = machine('laptop');
+    for (const code of ['', ' ', '----', 'AAAA', 'AAAA-AAAA-AAAA-AAAA-AAAA', 'UUUU-UUUU-UUUU-UUUU']) {
+      atB.request(rogue.cert, 'laptop', proof(code, 'pair', rogue.fingerprint, b.fingerprint));
+      expect(await atB.accept(code), JSON.stringify(code)).toBeNull();
+    }
+    expect(await loadPeers()).toEqual({});
+  });
+
+  it('does not look at a request whose proof is not one, and such a request stops nothing', async () => {
+    const token = newToken();
+    for (const bad of ['', 'x', 'é'.repeat(64), 'A'.repeat(64), '0'.repeat(63), '0'.repeat(65)]) {
+      expect(() => atB.request(machine('other').cert, 'other', bad), bad).toThrow();
+    }
+    expect(atB.waiting()).toEqual([]);
+    ask(token);
+    expect(await atB.accept(token)).not.toBeNull();
+  });
+
   it('keeps a bounded number of requests and one per machine', () => {
     for (let i = 0; i < 30; i++) ask(newToken(), machine(`m${i}`));
     expect(atB.waiting()).toHaveLength(20);

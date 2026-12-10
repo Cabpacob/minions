@@ -93,7 +93,14 @@ const plain = (token: string) => token.toUpperCase().replace(/[^A-Z0-9]/g, '').r
 // Both fingerprints are part of what the code signs: a machine in the middle shows each side another certificate.
 export const proof = (token: string, kind: 'pair' | 'confirm', connecting: string, holding: string) =>
   createHmac('sha256', plain(token)).update(`minions-${kind}-v1\n${connecting}\n${holding}`).digest('hex');
-const same = (a: string, b: string) => a.length === b.length && timingSafeEqual(Buffer.from(a), Buffer.from(b));
+const same = (a: string, b: string) => {
+  const [x, y] = [Buffer.from(a), Buffer.from(b)];
+  return x.length === y.length && timingSafeEqual(x, y);
+};
+// A code is what `newToken` makes, and a proof is what `proof` makes: anything else is not looked at. An empty
+// "code" must never count as one: a machine in the network could have sent the proof that goes with it.
+const isToken = (token: string) => new RegExp(`^[${ALPHABET}]{16}$`).test(plain(token));
+const isProof = (hex: string) => /^[0-9a-f]{64}$/.test(hex);
 
 // --- talking to another node -------------------------------------------------------------------------------------
 
@@ -148,6 +155,7 @@ export class Pairing {
 
   /** A machine asks to be paired. Nothing is trusted yet: the request waits for the owner to type its code here. */
   request(cert: string, name: string, proofHex: string): void {
+    if (!isProof(proofHex)) throw new MinionsError('PRECONDITION', 'That is not a pairing request.');
     const requests = this.fresh(this.requests);
     const fingerprint = fingerprintOf(cert);
     requests.delete(fingerprint);
@@ -161,6 +169,7 @@ export class Pairing {
 
   /** The owner typed a code: the request it belongs to, if there is one, becomes a paired machine. A code works once. */
   async accept(token: string): Promise<{ fingerprint: string; name: string } | null> {
+    if (!isToken(token)) return null;
     for (const [fingerprint, r] of this.fresh(this.requests)) {
       if (!same(proof(token, 'pair', fingerprint, this.me.fingerprint), r.proof)) continue;
       this.requests.delete(fingerprint);
@@ -202,7 +211,7 @@ export class Pairing {
     if (!o) throw new MinionsError('NOT_FOUND', 'This pairing is over or too old.', 'Start it again.');
     const r = await peerFetch(this.me, { address: o.address, cert: o.cert }, 'GET', '/pair/status');
     const s = (r.json as { data?: { paired?: boolean; confirm?: string; name?: string } } | null)?.data ?? {};
-    if (r.status !== 200 || !s.paired) return { paired: false };
+    if (r.status !== 200 || s.paired !== true) return { paired: false };
     if (!same(String(s.confirm ?? ''), proof(o.token, 'confirm', this.me.fingerprint, o.fingerprint))) {
       this.outgoing.delete(id);
       throw new MinionsError('POLICY_DENIED', `${o.address} says it is paired but cannot prove that the code was typed there.`, 'Nothing was saved. Check which machine you typed the code on.');
