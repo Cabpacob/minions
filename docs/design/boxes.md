@@ -106,21 +106,26 @@ GitHub and Claude Code, and prints PASS or FAIL per criterion) and negative chec
   owner; a write outside the mounts fails.
   *Result (2026-12-10):* `scripts/check-box.sh` passes: the image builds, the container is locked down, writes land
   only in `box/internal`, Claude Code's first screen comes up in tmux, and `docker diff` shows nothing but Docker's
-  own init file. `/dev/shm` stays an in-memory tmpfs: writable, never persisted. The login check waits for the owner.
+  own init file. `/dev/shm` stays an in-memory tmpfs: writable, never persisted. After the owner's `/login`,
+  `claude -p` answers before and after a container restart: the login lives in the box.
 - **0.2 minions inside the container.** *Check:* a trivial task goes from a request to the coordinator to a commit on
   an `agent/*` branch. Otherwise list what breaks on Linux and decide: fix it, or use plain Claude Code agents first.
   *Result so far (2026-12-10):* inside the box `minions setup --mode independent --yes` and `minions doctor` pass,
   and `minions start` brings the coordinator up in tmux when it gets a pseudo-terminal (`docker exec -d -t`). For
   stage 2: the host-service step fails (no systemd in the container; the node does that job),
-  `coordinator.sandbox false` needs `--yes`, and setup reports that the host runtime has no Telegram. The
-  task-to-commit check waits for the owner's Claude login.
+  `coordinator.sandbox false` needs `--yes`, and setup reports that the host runtime has no Telegram. With the
+  owner logged in, the coordinator starts after three prompts that stage 2 must answer in advance (trust for the
+  workspace and the state directory, the bypass-permissions warning), takes a task and files it; the dispatcher then
+  stops: workers run in a fresh config directory and need a headless token (`claude setup-token`, stored with
+  `minions auth set login --headless-token`). The task-to-commit check waits for that token.
 - **0.3 Terminal in the browser.** xterm.js ⇄ WebSocket ⇄ node-pty ⇄ `docker exec … tmux attach`. *Check:* the Claude
   Code UI draws correctly; typing, paste, scrolling back, selecting text, Shift+Enter and resizing work; the dialog
   continues after a page reload.
   *Result (2026-12-10):* a spike with prebuilt node-pty binaries draws Claude Code's screen in colour in headless
   Chromium, passes keys, follows a resize and continues after a reload. With tmux in between, the browser terminal
   has no scrollback of its own: the wheel scrolls tmux's history, a plain drag selects in tmux, and Shift+drag
-  selects in the browser within the visible screen. Paste and Shift+Enter in a logged-in session are still open.
+  selects in the browser within the visible screen. In a logged-in session a paste arrives whole; Shift+Enter
+  submits unless the browser client sends Alt+Enter (ESC CR) for it, which the node's client must do.
 - **0.4 The data sync against GitHub.** A temporary private repository: `init`, `sync`, clone elsewhere. *Check:*
   the content matches; a push aimed at a public repository is refused.
   *Result (2026-12-10):* passed, 20 criteria of `scripts/check-data.sh`, a restore from GitHub into a fresh data root
