@@ -58,6 +58,12 @@ describe('template', () => {
     });
   });
 
+  it('does not take a point in time for a secret, whatever its key is called', () => {
+    const text = JSON.stringify({ claudeCodeFirstTokenDate: '2026-11-27T15:32:10.123Z', refreshToken: 'secret-refresh-2' });
+    expect(JSON.parse(template(text, 'structured', 'internal/home/.claude.json'))).toEqual({ claudeCodeFirstTokenDate: '2026-11-27T15:32:10.123Z', refreshToken: '[REDACTED]' });
+    expect(harvest(text, 'structured')).toEqual(['secret-refresh-2']);
+  });
+
   it('hides every value of an env file, commented lines included, and keeps the keys', () => {
     const text = '# settings\nPORT=3000\nexport API_TOKEN="abc"\n# OLD_KEY=xyz\n';
     expect(template(text, 'structured', 'internal/workspace/app/.env')).toBe('# settings\nPORT=[REDACTED]\nexport API_TOKEN=[REDACTED]\n# OLD_KEY=[REDACTED]\n');

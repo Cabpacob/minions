@@ -23,6 +23,8 @@ export function secretKind(path: string): SecretKind | null {
 
 const JSON_KEY = /token|secret|passw|api[_-]?key|private[_-]?key|access[_-]?key|credential|^auth$/i;
 const LINE_KEY = /token|secret|passw|pwd|api_?key|private_?key|access_?key|credential|session|auth|cookie|hash/i;
+// A key may only sound like a secret (`firstTokenDate`): a point in time is none.
+const TIME = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
 
 export function harvest(text: string, kind: Exclude<SecretKind, 'unread'>): string[] {
   const out = new Set<string>();
@@ -40,7 +42,7 @@ export function harvest(text: string, kind: Exclude<SecretKind, 'unread'>): stri
   try { doc = JSON.parse(text); } catch { doc = undefined; }
   if (doc !== undefined) {
     const walk = (v: unknown, key: string): void => {
-      if (typeof v === 'string') { if (JSON_KEY.test(key)) add(v); return; }
+      if (typeof v === 'string') { if (JSON_KEY.test(key) && !TIME.test(v)) add(v); return; }
       if (Array.isArray(v)) { v.forEach((x) => walk(x, key)); return; }
       if (v && typeof v === 'object') for (const [k, x] of Object.entries(v)) walk(x, k);
     };
@@ -66,7 +68,7 @@ export function template(text: string, kind: Exclude<SecretKind, 'unread'>, path
   if (doc !== undefined) {
     // Everything under `env` and `headers` (MCP server settings) counts as a value to hide.
     const walk = (v: unknown, key: string, all: boolean): unknown => {
-      if (typeof v === 'string') return all || JSON_KEY.test(key) ? MARK : v;
+      if (typeof v === 'string') return all || (JSON_KEY.test(key) && !TIME.test(v)) ? MARK : v;
       if (Array.isArray(v)) return v.map((x) => walk(x, key, all));
       if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, walk(x, k, all || k === 'env' || k === 'headers')]));
       return v;
