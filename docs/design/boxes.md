@@ -277,7 +277,7 @@ data root cloned the project and restored the box with an agent's file and the r
 
 ### Stage 4. Node and the local web UI
 
-Done, except the Playwright suite in the repository:
+Done:
 
 - **4.1 `minions node start|status|install|uninstall`:** one process on 127.0.0.1, a systemd user service on
   request; `minions ui` prints a sign-in link that works once; every request needs the node's own Host, a change
@@ -290,8 +290,9 @@ Done, except the Playwright suite in the repository:
   agent outside the border and the internal agents inside it; terminals in tabs; dialogs to create and to add a
   project, with the approval of a public project's first files.
 
-*Check:* `test/node/` (sign-in codes, Host, origin, cookie, the terminal upgrade, the sync loop) and
-`scripts/check-node.sh` live. *Result (2026-12-10):* live, the node refused a browser without a session, a foreign
+*Check:* `test/node/` (sign-in codes, Host, origin, cookie, the terminal upgrade, the sync loop),
+`scripts/check-node.sh` live and `scripts/check-ui.sh` in headless Chromium (needs Playwright, which is no
+dependency of the repository). *Result (2026-12-10):* live, the node refused a browser without a session, a foreign
 Host and a foreign origin, signed in with a code once, started a box and an agent through the API and showed the
 agent's screen over WebSocket; in headless Chromium the UI listed the project, created an agent with one click,
 took Shift+Enter as a new line and opened the external agent's terminal.
@@ -358,7 +359,7 @@ downloads again by itself is left out of the snapshots.
 
 One action and its expected result for every requirement, run first by the implementer and then by the owner:
 [boxes-acceptance.md](boxes-acceptance.md). The implementer's run is done (2026-12-10: 116 criteria of five live
-checks, the masking check on real data, the rehearsal of a move); the owner's is open.
+checks, 14 of the UI check, the masking check on real data, the rehearsal of a move); the owner's is open.
 
 ## Possible later improvements
 
