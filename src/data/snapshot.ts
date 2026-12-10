@@ -1,5 +1,6 @@
 // One commit of the box in the bare data git dir, written with git fast-import (docs/design/boxes.md, "Data
-// repository"). Every file is masked before git sees it; secret files, regenerable paths and nested .git dirs stay out.
+// repository"). Every file is masked before git sees it; secret files go in as templates without values; regenerable
+// paths and nested .git dirs stay out.
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
@@ -13,7 +14,7 @@ import { run, type Runner } from '../core/exec.js';
 import { atomicWrite, exists, readJsonIfExists } from '../core/fsutil.js';
 import { loadSqlite } from '../runtime/db.js';
 import { knownForms, maskBuffer, PATTERNS } from './mask.js';
-import { harvest, secretKind } from './secret-files.js';
+import { harvest, secretKind, template } from './secret-files.js';
 
 export const MAX_FILE_BYTES = 95 * 1024 * 1024;
 export const EXCLUDE_FILE = 'data-exclude';
@@ -25,7 +26,7 @@ const CACHE = 'minions-snapshot.json';
 const RACY_MS = 2000;
 const SQLITE_MAGIC = Buffer.from('SQLite format 3\0', 'latin1');
 
-interface Entry { path: string; abs: string; kind: 'file' | 'link' | 'sqlite'; mode: string; size: number; mtimeMs: number; ctimeMs: number; ino: number }
+interface Entry { path: string; abs: string; kind: 'file' | 'link' | 'sqlite' | 'whole' | 'structured'; mode: string; size: number; mtimeMs: number; ctimeMs: number; ino: number }
 type CacheRow = [size: number, mtimeMs: number, ctimeMs: number, ino: number, sha: string];
 interface Cache { fingerprint: string; files: Record<string, CacheRow> }
 
@@ -72,15 +73,13 @@ async function walk(boxDir: string, excludes: string[]) {
         continue;
       }
       if (skip(path)) { excluded++; continue; }
-      const kind = secretKind(path);
-      if (kind) {
-        if (kind !== 'unread' && st.isFile()) secrets.push({ abs, kind });
-        continue;
-      }
+      const secret = secretKind(path);
+      if (secret === 'unread' || (secret && !st.isFile())) continue;
       if (!st.isFile() && !st.isSymbolicLink()) continue;
       if (st.size > MAX_FILE_BYTES) { oversized.push(path); continue; }
+      if (secret) secrets.push({ abs, kind: secret });
       const mode = st.isSymbolicLink() ? '120000' : st.mode & 0o100 ? '100755' : '100644';
-      here.push({ path, abs, kind: st.isSymbolicLink() ? 'link' : 'file', mode, size: st.size, mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs, ino: st.ino });
+      here.push({ path, abs, kind: secret ?? (st.isSymbolicLink() ? 'link' : 'file'), mode, size: st.size, mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs, ino: st.ino });
     }
     // A database with a live -wal file is copied consistently by SQLite; its -wal and -shm files stay out.
     const byName = new Map(here.map((e) => [e.path, e]));
@@ -153,7 +152,7 @@ export async function snapshot(o: { boxDir: string; gitDir: string; known?: read
       `Remove them, or add a glob for each to ${join(o.boxDir, EXCLUDE_FILE)} (one per line).`, { files: tree.oversized });
   }
   const forms = knownForms(await knownValues(tree.secrets, boxReal, o.known ?? []));
-  const fingerprint = createHash('sha256').update(JSON.stringify([forms, PATTERNS.map(([n, r]) => [n, r.source, r.flags])])).digest('hex');
+  const fingerprint = createHash('sha256').update(JSON.stringify([forms, PATTERNS.map(([n, r]) => [n, r.source, r.flags]), String(template)])).digest('hex');
   await ensureDataRepo(o.gitDir);
   const cachePath = join(o.gitDir, CACHE);
   const cached = await readJsonIfExists<Cache>(cachePath).catch(() => undefined);
@@ -183,8 +182,9 @@ export async function snapshot(o: { boxDir: string; gitDir: string; known?: read
           if (fresh(e)) files[e.path] = hit;
           continue;
         }
-        const raw = e.kind === 'link' ? Buffer.from(await readlink(e.abs).catch(() => ''))
+        let raw = e.kind === 'link' ? Buffer.from(await readlink(e.abs).catch(() => ''))
           : e.kind === 'sqlite' ? await sqliteCopy(e.abs, boxReal) : await readInside(e.abs, boxReal);
+        if (raw && (e.kind === 'whole' || e.kind === 'structured')) raw = Buffer.from(template(raw.toString('utf8'), e.kind, e.path));
         if (!raw || (e.kind === 'link' && !raw.length)) {
           // Keep the last stored version rather than drop a file that could not be read this time.
           unreadable++;

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { harvest, secretKind } from '../../src/data/secret-files.js';
+import { harvest, secretKind, template } from '../../src/data/secret-files.js';
 
 const tok = (...parts: string[]) => parts.join('');
 
@@ -45,5 +45,31 @@ describe('harvest', () => {
 
   it('takes a whole-value file as it is', () => {
     expect(harvest('  token-in-a-file-789\n', 'whole')).toEqual(['token-in-a-file-789']);
+  });
+});
+
+describe('template', () => {
+  it('keeps the shape of a JSON file and hides token fields and MCP env values', () => {
+    const text = JSON.stringify({ claudeAiOauth: { accessToken: 'secret-access-1', expiresAt: 5, scopes: ['user:inference'] }, theme: 'dark',
+      mcpServers: { db: { command: 'npx', env: { DB_URL: 'postgres://example' }, headers: { 'X-Any': 'value' } } } });
+    expect(JSON.parse(template(text, 'structured', 'internal/home/.claude.json'))).toEqual({
+      claudeAiOauth: { accessToken: '[REDACTED]', expiresAt: 5, scopes: ['user:inference'] }, theme: 'dark',
+      mcpServers: { db: { command: 'npx', env: { DB_URL: '[REDACTED]' }, headers: { 'X-Any': '[REDACTED]' } } },
+    });
+  });
+
+  it('hides every value of an env file, commented lines included, and keeps the keys', () => {
+    const text = '# settings\nPORT=3000\nexport API_TOKEN="abc"\n# OLD_KEY=xyz\n';
+    expect(template(text, 'structured', 'internal/workspace/app/.env')).toBe('# settings\nPORT=[REDACTED]\nexport API_TOKEN=[REDACTED]\n# OLD_KEY=[REDACTED]\n');
+  });
+
+  it('hides only the secret-named values of other line files', () => {
+    const text = 'github.com:\n  user: ada\n  oauth_token: gho-value\nhttps://ada:pw@github.com\nmachine x login ada password p';
+    expect(template(text, 'structured', 'internal/home/.config/gh/hosts.yml'))
+      .toBe('github.com:\n  user: ada\n  oauth_token: [REDACTED]\nhttps://ada:[REDACTED]@github.com\nmachine x login ada password [REDACTED]');
+  });
+
+  it('replaces a whole-value file', () => {
+    expect(template('token-in-a-file-789\n', 'whole', 'x')).toBe('[REDACTED]\n');
   });
 });

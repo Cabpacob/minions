@@ -55,7 +55,9 @@ the node, the external agent and Docker.
 - **Snapshot.** The node walks `box/` and writes one commit per sync with `git fast-import` into
   `<project dir>/data.git`, then pushes it. `.gitignore` files inside the box are never read. Left out:
   nested `.git` directories (their refs travel separately), regenerable paths (a built-in list plus the globs in
-  `box/data-exclude`) and secret files (credentials, `.env`, the minions credential store, SSH keys).
+  `box/data-exclude`) and SSH and GPG keys.
+- **Secret files become templates.** Credentials, `.env` files and the minions credential store keep their keys and
+  structure and lose every value, so a restore shows what to enter again.
 - **Secrets never reach a git object.** Their values are read from the secret files and the project's host secrets.
   Every file is masked byte for byte, keeping its length: the known values and their encoded forms first, then
   token and password patterns. Equal length keeps JSONL, JSON and SQLite files valid.
@@ -133,8 +135,8 @@ GitHub and Claude Code, and prints PASS or FAIL per criterion) and negative chec
 ### Stage 1. Data repository
 
 - **1.1 Done:** masking, secret files, the snapshot, `minions data init|sync|status`.
-- **1.2 Secret files as templates.** Keys and structure stay, every value is masked; SSH keys stay out. *Check:* the
-  snapshot holds `.env` with its keys and no value.
+- **1.2 Done: secret files as templates.** Keys and structure stay, every value is masked; SSH keys stay out.
+  *Check:* the snapshot holds `.env` with its keys and no value.
 - **1.3 Report of what is left out.** `data status` lists the paths and the rule for each; the owner confirms the
   default exclusions.
 - **1.4 Restore.** `minions data restore` rebuilds a box from the data repository. *Check:* box A → sync → restore

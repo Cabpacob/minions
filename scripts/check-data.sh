@@ -64,7 +64,7 @@ check "the external agent's files are there" "[ -f $CLONE/external/claude/histor
 check "the token is nowhere in the clone" "! grep -rqF -- $TOKEN $CLONE"
 check "the token is nowhere in its history" "! git -C $CLONE log -p --all | grep -qF -- $TOKEN"
 check "the masked transcript kept its length" "[ \$(wc -c < $CLONE/internal/home/.claude/projects/-workspace/session.jsonl) = \$(wc -c < $BOX/internal/home/.claude/projects/-workspace/session.jsonl) ]"
-check "secret files stay out" "[ ! -e $CLONE/internal/home/.claude/.credentials.json ] && [ ! -e $CLONE/internal/workspace/app/.env ]"
+check "secret files keep their keys and no value" "grep -qx 'API_TOKEN=\[REDACTED\]' $CLONE/internal/workspace/app/.env && grep -q '\"accessToken\": \"\[REDACTED\]\"' $CLONE/internal/home/.claude/.credentials.json"
 check "nested .git and node_modules stay out" "[ ! -e $CLONE/internal/workspace/app/.git ] && [ ! -e $CLONE/internal/workspace/app/node_modules ]"
 
 echo 'export const changed = 1;' > "$BOX/internal/workspace/app/main.ts"

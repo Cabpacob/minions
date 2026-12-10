@@ -33,17 +33,28 @@ beforeEach(() => {
 afterEach(() => rmSync(root, { recursive: true, force: true }));
 
 describe('snapshot', () => {
-  it('commits the box without secret files, nested .git dirs and regenerable paths', async () => {
+  it('commits the box without nested .git dirs and regenerable paths', async () => {
     const r = await snapshot({ boxDir: box, gitDir });
     expect(r.changed).toBe(true);
     expect(paths().sort()).toEqual([
       'external/claude/history.jsonl',
+      'internal/home/.claude/.credentials.json',
       'internal/home/.claude/projects/-workspace/memory/MEMORY.md',
       'internal/home/.claude/projects/-workspace/s1.jsonl',
+      'internal/workspace/app/.env',
       'internal/workspace/app/.gitignore',
       'internal/workspace/app/src/main.ts',
     ]);
     expect(r.secretFiles).toBe(2);
+  });
+
+  it('keeps secret files as templates: keys without values', async () => {
+    await snapshot({ boxDir: box, gitDir });
+    expect(show('internal/workspace/app/.env')).toBe('API_TOKEN=[REDACTED]\n');
+    expect(JSON.parse(show('internal/home/.claude/.credentials.json'))).toEqual({ claudeAiOauth: { accessToken: '[REDACTED]' } });
+    put('internal/home/.ssh/id_ed25519', 'key');
+    await snapshot({ boxDir: box, gitDir });
+    expect(paths()).not.toContain('internal/home/.ssh/id_ed25519');
   });
 
   it('masks the values of the secret files in every other file, at the same length', async () => {

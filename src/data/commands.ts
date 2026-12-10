@@ -32,7 +32,7 @@ export function register(program: Command): void {
       emit(r, {
         json,
         human: () => `${r.changed ? 'New snapshot' : 'No change since'} ${short(r.commit)}: ${r.files} files, ${r.read} read, ${r.masked} with masked secrets, `
-          + `${r.secretFiles} secret files and ${r.excluded} excluded paths left out${r.unreadable ? `, ${r.unreadable} unreadable` : ''}.`
+          + `${r.secretFiles} secret files kept as templates, ${r.excluded} excluded paths left out${r.unreadable ? `, ${r.unreadable} unreadable` : ''}.`
           + (r.pushed ? `\nPushed to ${r.repository}.` : '\nNot pushed (--no-push).'),
       });
     }));
