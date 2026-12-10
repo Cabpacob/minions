@@ -122,7 +122,10 @@ GitHub and Claude Code, and prints PASS or FAIL per criterion) and negative chec
   owner logged in, the coordinator starts after three prompts that stage 2 must answer in advance (trust for the
   workspace and the state directory, the bypass-permissions warning), takes a task and files it; the dispatcher then
   stops: workers run in a fresh config directory and need a headless token (`claude setup-token`, stored with
-  `minions auth set login --headless-token`). The task-to-commit check waits for that token.
+  `minions auth set login --headless-token`). With the token stored and the runtime prepared again
+  (`minions start --no-attach` copies it to where the dispatcher reads it), a haiku engineer committed the task on
+  an `agent/task-1-…` branch: passed. The coordinator on its default model spent about 530,000 tokens on this
+  trivial task and the workers about 42,000, so a box should default to a cheaper coordinator model.
 - **0.3 Terminal in the browser.** xterm.js ⇄ WebSocket ⇄ node-pty ⇄ `docker exec … tmux attach`. *Check:* the Claude
   Code UI draws correctly; typing, paste, scrolling back, selecting text, Shift+Enter and resizing work; the dialog
   continues after a page reload.
