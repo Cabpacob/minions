@@ -4,13 +4,14 @@
 # sample box to it, clones it back and checks the content, then checks that a public or missing push target
 # is refused. The repository is deleted at the end when the gh token has the delete_repo scope; otherwise its
 # name is printed. Prints PASS or FAIL per criterion and exits non-zero on any FAIL.
+# MINIONS_CHECK_REPO=<name> reuses the repository <name>-data that an earlier run left behind.
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 CLI="node $ROOT/dist/cli.js"
 TMP="$(mktemp -d)"
 ID="$(node -e 'console.log(crypto.randomUUID())')"
-NAME="minions-check-$(node -e 'console.log(crypto.randomBytes(4).toString("hex"))')"
+NAME="${MINIONS_CHECK_REPO:-minions-check-$(node -e 'console.log(crypto.randomBytes(4).toString("hex"))')}"
 OWNER="$(gh api user --jq .login)" || { echo "gh is not logged in"; exit 2; }
 DATA="$OWNER/$NAME-data"
 export MINIONS_HOME="$TMP/home"
@@ -41,6 +42,8 @@ node -e '
 cd "$REPO"
 
 check "init creates the data repository" "$CLI data init"
+# A reused repository already has snapshots: continue from them, so the push is a fast-forward.
+git --git-dir "$MINIONS_HOME/projects/$ID/data.git" fetch -q origin main:main 2>/dev/null
 check "GitHub reports it private" "[ \"\$(gh api repos/$DATA --jq .visibility)\" = private ]"
 
 # A sample box: a credentials file, a transcript that repeats its token, an .env, a nested repository, a cache.
@@ -66,6 +69,14 @@ check "the token is nowhere in its history" "! git -C $CLONE log -p --all | grep
 check "the masked transcript kept its length" "[ \$(wc -c < $CLONE/internal/home/.claude/projects/-workspace/session.jsonl) = \$(wc -c < $BOX/internal/home/.claude/projects/-workspace/session.jsonl) ]"
 check "secret files keep their keys and no value" "grep -qx 'API_TOKEN=\[REDACTED\]' $CLONE/internal/workspace/app/.env && grep -q '\"accessToken\": \"\[REDACTED\]\"' $CLONE/internal/home/.claude/.credentials.json"
 check "nested .git and node_modules stay out" "[ ! -e $CLONE/internal/workspace/app/.git ] && [ ! -e $CLONE/internal/workspace/app/node_modules ]"
+check "status names what was left out" "$CLI data status | grep -q 'node_modules'"
+
+# Restore on a machine without a local copy: a fresh data root, the same project.
+RESTORED="$TMP/home2"
+mkdir -p "$RESTORED" && cp "$MINIONS_HOME/registry.json" "$RESTORED/"
+check "restore rebuilds the box from GitHub" "MINIONS_HOME=$RESTORED $CLI data init && MINIONS_HOME=$RESTORED $CLI data restore"
+check "the restored transcript equals the pushed one" "cmp $RESTORED/projects/$ID/box/internal/home/.claude/projects/-workspace/session.jsonl $CLONE/internal/home/.claude/projects/-workspace/session.jsonl"
+check "the restored box has the .env template and no Claude login file" "grep -qx 'API_TOKEN=\[REDACTED\]' $RESTORED/projects/$ID/box/internal/workspace/app/.env && [ ! -e $RESTORED/projects/$ID/box/internal/home/.claude/.credentials.json ]"
 
 echo 'export const changed = 1;' > "$BOX/internal/workspace/app/main.ts"
 check "a second sync pushes the change" "$CLI data sync && git -C $CLONE pull -q && grep -q changed $CLONE/internal/workspace/app/main.ts"
