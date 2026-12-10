@@ -2,7 +2,7 @@
 // 127.0.0.1, bridges agent terminals and runs the data syncs. No model runs here.
 import { randomBytes } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
-import { mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, rm, stat, unlink, writeFile } from 'node:fs/promises';
 import { extname, join } from 'node:path';
 import { agentList, agentNew, agentRemove, agentStart, agentStop } from '../box/agents.js';
 import { boxDown, boxUp } from '../box/box.js';
@@ -44,7 +44,8 @@ async function takeLoginCode(code: unknown): Promise<boolean> {
   const file = join(codesDir(), code);
   const st = await stat(file).catch(() => null);
   if (!st) return false;
-  await rm(file, { force: true });
+  // Whoever removes the file has the code: of two requests with it at the same moment, one is too late.
+  if (!(await unlink(file).then(() => true, () => false))) return false;
   return Date.now() - st.mtimeMs < CODE_TTL_MS;
 }
 
@@ -60,10 +61,15 @@ async function body(req: IncomingMessage): Promise<Record<string, unknown>> {
   try { return JSON.parse(text) as Record<string, unknown>; } catch { throw new MinionsError('INVALID_CONFIG', 'The request is not JSON.'); }
 }
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 async function repoPathOf(projectId: string): Promise<string> {
-  const entry = (await loadRegistry()).projects[projectId];
-  if (!entry) throw new MinionsError('NOT_FOUND', 'No such project on this machine.');
-  return entry.repoPath;
+  const projects = (await loadRegistry()).projects;
+  if (!UUID.test(projectId) || !Object.hasOwn(projects, projectId)) throw new MinionsError('NOT_FOUND', 'No such project on this machine.');
+  return projects[projectId]!.repoPath;
+}
+/** The address of a request, or null when it is none: such a request gets no answer. */
+export function addressOf(req: IncomingMessage): URL | null {
+  try { return new URL(req.url ?? '/', 'http://node'); } catch { return null; }
 }
 
 async function projects() {
@@ -149,7 +155,7 @@ export async function startNode(o: NodeOptions = {}): Promise<NodeHandle> {
 
   const fail = (res: ServerResponse, e: unknown) => {
     const err = e instanceof MinionsError ? e : new MinionsError('INTERNAL', (e as Error).message);
-    send(res, STATUS[err.code] ?? 500, { ok: false, error: { code: err.code, message: err.message, ...(err.hint ? { hint: err.hint } : {}) } });
+    send(res, Object.hasOwn(STATUS, err.code) ? STATUS[err.code]! : 500, { ok: false, error: { code: err.code, message: err.message, ...(err.hint ? { hint: err.hint } : {}) } });
   };
   const { WebSocketServer } = await import('ws');
   const wss = new WebSocketServer({ noServer: true });
@@ -199,9 +205,11 @@ export async function startNode(o: NodeOptions = {}): Promise<NodeHandle> {
   });
 
   server.on('upgrade', (req, socket, head) => {
-    const url = new URL(req.url ?? '/', 'http://node');
-    if (url.pathname !== '/api/term' || !allowed(req, true)) { socket.destroy(); return; }
+    const url = addressOf(req);
+    if (url?.pathname !== '/api/term' || !allowed(req, true)) { socket.destroy(); return; }
     wss.handleUpgrade(req, socket, head, (ws) => {
+      // A frame that is not WebSocket ends that terminal, not the node.
+      ws.on('error', () => ws.terminate());
       const peer = url.searchParams.get('peer');
       if (peer) lan.terminal(ws, peer, url.searchParams); else terminal(ws, url.searchParams);
     });

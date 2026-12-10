@@ -1,10 +1,14 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
+import { connect } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import WebSocket from 'ws';
+import { saveRegistry } from '../../src/host/registry.js';
 import { newLoginCode, nodeDir, startNode, type NodeHandle } from '../../src/node/server.js';
+
+const PROJECT = '3f2b8c1e-7d4a-4e9b-9c2f-1a2b3c4d5e6f';
 
 let home: string, node: NodeHandle, base: string, origin: Record<string, string>;
 let attached: { projectId: string; agent: string }[];
@@ -80,6 +84,45 @@ describe('the node', () => {
     const code = await newLoginCode();
     expect((await fetch(`${base}/api/login`, { method: 'POST', headers: { origin: 'http://evil.example', 'content-type': 'application/json' }, body: JSON.stringify({ code }) })).status).toBe(401);
     expect((await fetch(`${base}/api/projects/x/sync`, { method: 'POST', headers: { cookie, ...origin } })).status).toBe(404);
+  });
+
+  it('survives a request whose address is none, and a terminal that sends something that is not WebSocket', async () => {
+    // An upgrade request for `//`, which no address parser accepts: the connection ends, the node does not.
+    await new Promise<void>((resolve) => {
+      const s = connect(node.port, '127.0.0.1', () => s.write('GET // HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: Upgrade\r\nUpgrade: websocket\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n'));
+      s.on('close', () => resolve()).on('error', () => resolve());
+    });
+    expect((await fetch(`${base}/`)).status).toBe(200);
+
+    const cookie = await signIn();
+    await saveRegistry({ version: 1, projects: { [PROJECT]: { gitCommonDir: '/work/app/.git', repoPath: '/work/app', visibility: 'private' } } });
+    await node.close();
+    // A terminal that stays open, as a real one does.
+    node = await startNode({ port: node.port, webDir: join(home, 'web'), attach: async (ws) => { ws.send('ready'); } });
+    const ended = await new Promise<string>((resolve) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${node.port}/api/term?project=${PROJECT}&agent=agent-1`, { headers: { cookie, origin: base } });
+      let got = '';
+      // A frame a browser never sends: not masked.
+      ws.on('message', (m) => { got = String(m); (ws as unknown as { _socket: { write(b: Buffer): void } })._socket.write(Buffer.from([0x81, 0x01, 0x41])); });
+      ws.on('close', () => resolve(got)).on('error', () => resolve(got));
+    });
+    expect(ended).toBe('ready');
+    expect((await fetch(`${base}/api/machines`, { headers: { cookie } })).status).toBe(200);
+  });
+
+  it('knows a project only by an id of its own registry', async () => {
+    const cookie = await signIn();
+    for (const id of ['constructor', '__proto__', 'toString', '../x']) {
+      expect((await fetch(`${base}/api/projects/${id}/status`, { headers: { cookie } })).status, id).toBe(404);
+    }
+    expect(existsSync(join(home, 'projects', 'constructor'))).toBe(false);
+  });
+
+  it('gives a sign-in code to one of two browsers that send it at the same moment', async () => {
+    const code = await newLoginCode();
+    const login = () => fetch(`${base}/api/login`, { method: 'POST', headers: { ...origin, 'content-type': 'application/json' }, body: JSON.stringify({ code }) });
+    const both = await Promise.all([login(), login(), login()]);
+    expect(both.map((r) => r.status).sort()).toEqual([200, 401, 401]);
   });
 
   it('opens a terminal only for a signed-in page of its own origin', async () => {
