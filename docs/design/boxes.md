@@ -356,7 +356,9 @@ downloads again by itself is left out of the snapshots.
 
 ### Stage 8. Acceptance
 
-One action and its expected result for every requirement, run first by the implementer and then by the owner.
+One action and its expected result for every requirement, run first by the implementer and then by the owner:
+[boxes-acceptance.md](boxes-acceptance.md). The implementer's run is done (2026-12-10: 116 criteria of five live
+checks, the masking check on real data, the rehearsal of a move); the owner's is open.
 
 ## Possible later improvements
 

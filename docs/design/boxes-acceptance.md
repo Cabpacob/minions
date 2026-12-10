@@ -1,0 +1,68 @@
+# Boxes: acceptance
+
+One action and its expected result for every requirement of [boxes.md](boxes.md#requirements). The implementer ran
+each of them on 2026-12-10 against the code of branch `boxes-next`; the last column says how. The owner repeats the
+actions that are marked **by hand** and notes the result.
+
+The live checks named below are scripts in `scripts/`. Each builds the CLI, works in a temporary data root and
+prints `PASS` or `FAIL` per criterion; `check-data.sh` and `check-project.sh` use private repositories on GitHub.
+
+## 1. Projects on one machine and on several
+
+| Do this | Expect | Implementer's run |
+|---|---|---|
+| Create or add two projects, then `minions project list`. | Both are listed, each with its own box (`minions-box-<id>`). | `check-node.sh`: two projects of one node, two containers, both in the list. |
+| On the machine with the projects: `minions node lan on`. On the other one, in the web UI: Machines, type the first machine's address, Connect; type the code it shows on the first machine (Machines there, or `minions node accept <code>`); then Show here next to a project. **By hand, on two machines.** | The project appears on the second machine with the first one's name; its box, agents and terminals work from there. A wrong or reused code is refused; after `minions node unpair` the project says that the machine no longer accepts this one. | `check-lan.sh`: 18 of 18, two nodes and two data roots on one machine. Both web UIs driven in headless Chromium. Not run on two real machines. |
+
+## 2. A git repository per project, public or private
+
+| Do this | Expect | Implementer's run |
+|---|---|---|
+| `minions project new <name>` in an empty parent folder. | A private repository `<you>/<name>` and a private `<you>/<name>-data` exist on GitHub; the folder is a checkout with one commit. | `check-project.sh`: 11 of 11. |
+| `minions project new <name> --public`. | The files of the first commit are listed and nothing is created until you approve them; `<name>-data` is private all the same. | `test/boxes/project.test.ts` (the approval; no public repository was created on GitHub). |
+| `minions project add <folder>` for a checkout without a GitHub origin. | Refused, with the reason. | `test/data/sync.test.ts`. |
+
+## 3. An image per project, one external agent, any number of internal ones
+
+| Do this | Expect | Implementer's run |
+|---|---|---|
+| Add a line to `.minions/Dockerfile`, then `minions box rebuild`; `minions box status`. | The container runs on `minions-box-<id>:<tag>` and has what the line installs; files in the box are still there. | `check-box.sh`: 49 of 49. |
+| `minions agent external` twice (or click `external` twice in the UI). | One session; the second time it is found running. It runs in the project folder on the host. | `check-box.sh`; in the UI on a real project. |
+| `minions agent new` three times, `minions agent list`. | `agent-1`, `agent-2`, `agent-3`, each a Claude Code session in `/workspace/repo` inside the container. | `check-box.sh`, `check-node.sh`. |
+| `docker inspect minions-box-<id>`. | Read-only root, no capabilities, no Docker socket, the box's own network; every writable path is under the box directory on the host. | `check-box.sh`. |
+
+## 4. Everything in the container reaches git, and only what is not private reaches a public repository
+
+| Do this | Expect | Implementer's run |
+|---|---|---|
+| Work in the box, then `minions data sync`; `minions data status`. | A new snapshot in `<name>-data`, pushed; the paths that were left out are listed with the rule for each. | `check-data.sh`: 22 of 22. On a real project the node did it by itself after an agent's turn. |
+| **Nothing is lost.** On another machine or under another data root (`MINIONS_HOME`): `minions project add <you>/<name>`. | The box is back: session logs, agent memory, settings, the repository with its branches. The secrets to enter again are named. An agent continues its dialog. | Rehearsal with a real private project: 377 of 378 files, the missing one the Claude login; session logs and memory identical byte for byte; the dialog continued. `check-project.sh` does the same with a new project. |
+| **No token or password in a repository.** Write a token into a file in the box and print it in an agent's session; sync; search the data repository's clone for the value. | Not found. `.env` and the login file hold their keys and no value. | `check-data.sh`. `check-masking.sh` on 324 files of real session data: no copy of the machine's Claude and GitHub tokens; what gitleaks still reported was read by kind and is no secret (names of API options, commit ids, test fixtures, a dummy value). On a real project the three known tokens were searched in the first snapshot: none. |
+| A commit in the box that contains a secret of the box. | `git commit` is refused in the box; if it gets past that, the save holds the repository back and says so. | `check-box.sh`; `test/boxes/repos.test.ts`. |
+| **Public main repository.** Commit in the box, sync, look at the public repository. Then `minions box publish` (or Publish… in the UI). **By hand, needs a public repository.** | Nothing reached the public repository by the sync. The review lists every new file for its own yes; `.claude/`, `*.jsonl`, logs, `.env`, databases and files with a secret of the project cannot be chosen; the public repository gets one commit with exactly the chosen files. | `test/boxes/publish.test.ts`, with a local repository in the place of the public one; the dialog in headless Chromium with canned answers. Not run against a public repository on GitHub. |
+| **Hooks and code, not prompts.** In an agent of the box: ask it to `git push`, to print a secret from `.env`, to commit it. Make `<name>-data` public on GitHub and sync. | The push is denied by settings the agent cannot change; the printed value arrives masked; the commit is refused; the sync refuses to push to a data repository that is not private. | `check-box.sh` (push, output, commit); `test/data/sync.test.ts` (a public, internal, missing or unreachable data repository is never pushed to). |
+
+## 5. The web client
+
+| Do this | Expect | Implementer's run |
+|---|---|---|
+| `minions node install`, then `minions ui`. | The browser opens the UI, signed in; it stays signed in after a restart of the node. Without the link the API answers "not signed in"; a page of another site cannot use it. | `check-node.sh`: 16 of 16. `test/node/server.test.ts`. On the owner's machine the node runs as a service. |
+| Add project: a folder, or `owner/name`. | The project appears with its box. | `check-node.sh` (API); the dialog **by hand**. |
+| Add a project of another machine. | As in section 1. | `check-lan.sh`; both UIs in headless Chromium. |
+| Click `external` of a project. | It starts when it is not running, and its terminal opens. | In headless Chromium on a real project. |
+| Click "+ New agent". | A new agent in the box; its terminal opens. | In headless Chromium; `check-node.sh` (API). |
+| Type in a terminal; Shift+Enter; paste; close the tab and open it again. | It is the agent's own terminal: what you type arrives, Shift+Enter is a new line, the agent keeps running without the tab. | In headless Chromium; `check-node.sh` (the terminal over WebSocket). |
+
+## 6. Tools that create a project
+
+| Do this | Expect | Implementer's run |
+|---|---|---|
+| `minions project doctor`. | Says what this machine lacks (git, gh with a login, Docker, tmux, the GitHub key). | `check-project.sh`; `test/project/doctor.test.ts`. |
+| `minions project new <name> --template python`, or New project in the UI. | Folder, both repositories, the image from the template, a running box, a first save: one command. | `check-project.sh`. |
+
+## Open
+
+- Two real machines for section 1, and a temporary public repository on GitHub for section 4: both need the owner.
+- The optional minions team inside a box (step 2.6 of the plan) is not built.
+- The UI has no test suite of its own in the repository: it was driven in headless Chromium by hand-written scripts.
+- The owner's review of a sample of masked session data, and of the default exclusions (plan, steps 0.5 and 1.3).
