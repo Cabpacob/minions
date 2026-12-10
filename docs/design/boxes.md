@@ -137,8 +137,9 @@ GitHub and Claude Code, and prints PASS or FAIL per criterion) and negative chec
 - **1.1 Done:** masking, secret files, the snapshot, `minions data init|sync|status`.
 - **1.2 Done: secret files as templates.** Keys and structure stay, every value is masked; SSH keys stay out.
   *Check:* the snapshot holds `.env` with its keys and no value.
-- **1.3 Report of what is left out.** `data status` lists the paths and the rule for each; the owner confirms the
-  default exclusions.
+- **1.3 Done: report of what is left out.** `data status` lists the paths and the rule for each. The owner still
+  has to confirm the default exclusions: `node_modules`, `.venv`, `__pycache__`, `.gradle`, `~/.cache`, `~/.npm`
+  and the tool caches of the agents inside the box.
 - **1.4 Restore.** `minions data restore` rebuilds a box from the data repository. *Check:* box A → sync → restore
   into an empty box B → both trees equal byte for byte, apart from masked spans and excluded paths.
 - **1.5 Automatic runs.** Every 30 minutes; at the end of an agent session and before the box stops (wired in stage

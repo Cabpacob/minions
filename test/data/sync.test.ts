@@ -97,7 +97,7 @@ describe('pushData', () => {
 });
 
 describe('dataSync', () => {
-  const result = { commit: 'abc1234', changed: true, files: 3, read: 3, masked: 1, excluded: 0, secretFiles: 1, unreadable: 0 };
+  const result = { commit: 'abc1234', changed: true, files: 3, read: 3, masked: 1, excluded: 1, secretFiles: 1, unreadable: 0, leftOut: { '**/node_modules/**': { count: 1, paths: ['internal/workspace/app/node_modules/'] } } };
 
   it('passes the host secrets to the snapshot, pushes and records the result', async () => {
     const paths = projectPaths(ID);

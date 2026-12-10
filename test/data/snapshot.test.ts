@@ -46,6 +46,10 @@ describe('snapshot', () => {
       'internal/workspace/app/src/main.ts',
     ]);
     expect(r.secretFiles).toBe(2);
+    expect(r.leftOut).toEqual({
+      '**/node_modules/**': { count: 1, paths: ['internal/workspace/app/node_modules/'] },
+      'nested .git': { count: 1, paths: ['internal/workspace/app/.git'] },
+    });
   });
 
   it('keeps secret files as templates: keys without values', async () => {
@@ -53,8 +57,9 @@ describe('snapshot', () => {
     expect(show('internal/workspace/app/.env')).toBe('API_TOKEN=[REDACTED]\n');
     expect(JSON.parse(show('internal/home/.claude/.credentials.json'))).toEqual({ claudeAiOauth: { accessToken: '[REDACTED]' } });
     put('internal/home/.ssh/id_ed25519', 'key');
-    await snapshot({ boxDir: box, gitDir });
+    const r = await snapshot({ boxDir: box, gitDir });
     expect(paths()).not.toContain('internal/home/.ssh/id_ed25519');
+    expect(r.leftOut['SSH and GPG keys']).toEqual({ count: 1, paths: ['internal/home/.ssh/id_ed25519'] });
   });
 
   it('masks the values of the secret files in every other file, at the same length', async () => {

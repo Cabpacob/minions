@@ -8,7 +8,7 @@ import { constants } from 'node:fs';
 import { lstat, mkdtemp, open, readdir, readFile, readlink, realpath, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { matchesAny } from '../config/capabilities.js';
+import { globToRegExp } from '../config/capabilities.js';
 import { MinionsError } from '../core/errors.js';
 import { run, type Runner } from '../core/exec.js';
 import { atomicWrite, exists, readJsonIfExists } from '../core/fsutil.js';
@@ -30,10 +30,13 @@ interface Entry { path: string; abs: string; kind: 'file' | 'link' | 'sqlite' | 
 type CacheRow = [size: number, mtimeMs: number, ctimeMs: number, ino: number, sha: string];
 interface Cache { fingerprint: string; files: Record<string, CacheRow> }
 
+export type LeftOut = Record<string, { count: number; paths: string[] }>;
 export interface SnapshotResult {
   commit: string | null; changed: boolean;
   files: number; read: number; masked: number; excluded: number; secretFiles: number; unreadable: number;
+  leftOut: LeftOut;
 }
+const LEFT_OUT_PATHS = 20;
 
 const git = (gitDir: string, args: string[], allowFailure = false) => run('git', ['--git-dir', gitDir, ...args], { allowFailure });
 
@@ -53,29 +56,32 @@ async function walk(boxDir: string, excludes: string[]) {
   const entries: Entry[] = [];
   const secrets: { abs: string; kind: 'whole' | 'structured' }[] = [];
   const oversized: string[] = [];
+  const leftOut: LeftOut = {};
   let excluded = 0, unreadable = 0;
-  const skip = (p: string) => matchesAny(p, excludes);
+  const leave = (why: string, path: string) => {
+    const r = (leftOut[why] ??= { count: 0, paths: [] });
+    r.count++;
+    if (r.paths.length < LEFT_OUT_PATHS) r.paths.push(path);
+  };
+  const rule = (p: string) => excludes.find((g) => globToRegExp(g).test(p));
   const stack = [''];
   while (stack.length) {
     const rel = stack.pop()!;
     let names: string[];
-    try { names = (await readdir(join(boxDir, rel))).sort(); } catch { unreadable++; continue; }
+    try { names = (await readdir(join(boxDir, rel))).sort(); } catch { unreadable++; leave('unreadable', `${rel}/`); continue; }
     const here: Entry[] = [];
     for (const name of names) {
-      if (name.toLowerCase() === '.git') continue;
       const path = rel ? `${rel}/${name}` : name;
+      if (name.toLowerCase() === '.git') { leave('nested .git', path); continue; }
       const abs = join(boxDir, path);
       let st;
-      try { st = await lstat(abs); } catch { unreadable++; continue; }
-      if (st.isDirectory()) {
-        if (skip(path) || skip(`${path}/`)) excluded++;
-        else stack.push(path);
-        continue;
-      }
-      if (skip(path)) { excluded++; continue; }
+      try { st = await lstat(abs); } catch { unreadable++; leave('unreadable', path); continue; }
+      const glob = rule(path) ?? (st.isDirectory() ? rule(`${path}/`) : undefined);
+      if (glob) { excluded++; leave(glob, st.isDirectory() ? `${path}/` : path); continue; }
+      if (st.isDirectory()) { stack.push(path); continue; }
       const secret = secretKind(path);
-      if (secret === 'unread' || (secret && !st.isFile())) continue;
-      if (!st.isFile() && !st.isSymbolicLink()) continue;
+      if (secret === 'unread') { leave('SSH and GPG keys', path); continue; }
+      if (!st.isFile() && (secret || !st.isSymbolicLink())) { leave('not a regular file', path); continue; }
       if (st.size > MAX_FILE_BYTES) { oversized.push(path); continue; }
       if (secret) secrets.push({ abs, kind: secret });
       const mode = st.isSymbolicLink() ? '120000' : st.mode & 0o100 ? '100755' : '100644';
@@ -91,7 +97,7 @@ async function walk(boxDir: string, excludes: string[]) {
     }
     entries.push(...byName.values());
   }
-  return { entries, secrets, oversized, excluded, unreadable };
+  return { entries, secrets, oversized, excluded, unreadable, leftOut };
 }
 
 async function isSqlite(abs: string): Promise<boolean> {
@@ -188,6 +194,9 @@ export async function snapshot(o: { boxDir: string; gitDir: string; known?: read
         if (!raw || (e.kind === 'link' && !raw.length)) {
           // Keep the last stored version rather than drop a file that could not be read this time.
           unreadable++;
+          const r = (tree.leftOut.unreadable ??= { count: 0, paths: [] });
+          r.count++;
+          if (r.paths.length < LEFT_OUT_PATHS) r.paths.push(e.path);
           if (hit) lines.push(`M ${e.mode} ${hit[4]} ${fiPath(e.path)}`);
           continue;
         }
@@ -228,7 +237,7 @@ export async function snapshot(o: { boxDir: string; gitDir: string; known?: read
     await atomicWrite(cachePath, JSON.stringify({ fingerprint, files }), { mode: 0o600 });
     return {
       commit: same ? parent : pending, changed: !same, files: lines.length, read, masked,
-      excluded: tree.excluded, secretFiles: tree.secrets.length, unreadable,
+      excluded: tree.excluded, secretFiles: tree.secrets.length, unreadable, leftOut: tree.leftOut,
     };
   } finally {
     await rm(tmp, { recursive: true, force: true });

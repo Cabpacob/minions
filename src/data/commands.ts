@@ -38,7 +38,7 @@ export function register(program: Command): void {
     }));
 
   data.command('status')
-    .description('Show the data repository, its visibility on GitHub and the last sync')
+    .description('Show the data repository, its visibility on GitHub, the last sync and what it left out, by rule')
     .action(action(async (_o: unknown, cmd: Command) => {
       requireMode('host');
       const { json } = globalOpts(cmd);
@@ -51,6 +51,7 @@ export function register(program: Command): void {
           `Local snapshot: ${short(s.local)}${s.local ? (s.pushed ? ', pushed' : ', not pushed') : ''}`,
           `Last sync: ${s.last ? `${s.last.at}${s.last.error ? ` failed: ${s.last.error.message}` : ''}` : 'never'}`,
           `Box: ${s.boxDir}`,
+          ...Object.entries(s.last?.leftOut ?? {}).map(([why, l], i) => `${i ? '' : 'Left out of the last snapshot:\n'}  ${why} (${l.count}): ${l.paths.slice(0, 5).join(', ')}${l.count > 5 ? ', …' : ''}`),
         ].join('\n'),
       });
     }));
