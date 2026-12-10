@@ -15,6 +15,8 @@ interface Registry { agents: Record<string, Agent> }
 export interface AgentDeps { runner?: Runner; now?: () => Date }
 
 const SOCKET = 'agents';
+// The MCP servers of the box's agents: empty in the box image, replaced by a project's image.
+export const MCP_CONFIG = '/etc/minions/mcp.json';
 const NAME = /^[a-z0-9][a-z0-9-]{0,30}$/;
 const registryPath = (projectId: string) => join(projectPaths(projectId).boxDir, 'agents.json');
 const load = async (projectId: string): Promise<Registry> => (await readJsonIfExists<Registry>(registryPath(projectId))) ?? { agents: {} };
@@ -43,7 +45,7 @@ export async function agentStart(projectId: string, name: string, o: AgentDeps =
   if ((await running(projectId, runner)).has(name)) return { name, started: false, resumed: false };
   const resumed = existsSync(transcript(projectId, agent));
   await runner('docker', tmux(projectId, ['new-session', '-d', '-s', name, '-x', '200', '-y', '50', '-c', agent.cwd,
-    'claude', resumed ? '--resume' : '--session-id', agent.session]));
+    'claude', '--mcp-config', MCP_CONFIG, resumed ? '--resume' : '--session-id', agent.session]));
   return { name, started: true, resumed };
 }
 

@@ -37,7 +37,7 @@ describe('agents', () => {
     expect(await agentNew(ID, 'docs', { runner })).toMatchObject({ name: 'docs' });
     const ids = started().map((c) => c.at(-1));
     expect(new Set(ids).size).toBe(3);
-    expect(started()[0]).toEqual(expect.arrayContaining(['-s', 'agent-1', '-c', '/workspace/repo', 'claude', '--session-id']));
+    expect(started()[0]).toEqual(expect.arrayContaining(['-s', 'agent-1', '-c', '/workspace/repo', 'claude', '--mcp-config', '/etc/minions/mcp.json', '--session-id']));
     expect((await agentList(ID, { runner })).map((a) => `${a.name} ${a.running}`)).toEqual(['agent-1 true', 'agent-2 true', 'docs true']);
   });
 
@@ -51,7 +51,7 @@ describe('agents', () => {
     writeFileSync(join(dir, `${session}.jsonl`), '{}\n');
     calls = [];
     expect(await agentStart(ID, 'a', { runner })).toMatchObject({ started: true, resumed: true });
-    expect(started()[0]!.slice(-3)).toEqual(['claude', '--resume', session]);
+    expect(started()[0]!.slice(-2)).toEqual(['--resume', session]);
     expect(await agentStart(ID, 'a', { runner })).toMatchObject({ started: false });
   });
 

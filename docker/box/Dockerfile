@@ -17,6 +17,8 @@ RUN npm install -g --no-fund --no-audit \
  && mkdir -p /home/agent /workspace
 
 COPY docker/box/tmux.conf /etc/tmux.conf
+# The MCP servers every agent of the box starts with; a project's image replaces this file.
+COPY docker/box/mcp.json /etc/minions/mcp.json
 # Claude Code settings no agent can override: no git push, secrets masked in tool output, a sync request after each turn.
 COPY docker/box/managed-settings.json /etc/claude-code/managed-settings.json
 # Git hooks for every repository in the box: a secret check before a commit, then the repository's own hooks.
