@@ -20,7 +20,7 @@ export function register(program: Command): void {
       const { json } = globalOpts(cmd);
       const ref = await projectForPath(process.cwd());
       const r = await boxUp(ref.projectId, ref.repoPath, { rebuild });
-      emit(r, { json, human: () => `${r.name}: ${r.started ? 'started' : 'already running'} on ${r.image}.` });
+      emit(r, { json, human: () => `${r.name}: ${r.started ? 'started' : 'already running'} on ${r.image}.${r.seeded ? '\nThe project was cloned into the box at /workspace/repo.' : ''}` });
     }));
   }
 

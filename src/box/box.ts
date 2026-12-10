@@ -7,6 +7,7 @@ import { MinionsError } from '../core/errors.js';
 import { run, type Runner } from '../core/exec.js';
 import { sha256 } from '../core/fsutil.js';
 import { packageRoot, projectPaths, shortId } from '../core/paths.js';
+import { seedHome, seedRepo } from './seed.js';
 
 export interface BoxDeps { runner?: Runner; uid?: number; gid?: number; root?: string }
 export type BoxState = { running: boolean; image: string } | null;
@@ -80,11 +81,15 @@ export async function boxUp(projectId: string, repoPath: string, o: BoxDeps & { 
   const uid = o.uid ?? process.getuid!();
   const gid = o.gid ?? process.getgid!();
   await ensureBoxDirs(boxDir, uid, gid);
+  await seedHome(boxDir, repoPath, runner);
   const cur = await boxState(projectId, runner);
-  if (cur?.running && cur.image === image && !o.rebuild) return { name, image, started: false };
-  if (cur) await runner('docker', ['rm', '--force', name]);
-  await runner('docker', runArgs({ name, image, boxDir, uid, gid }));
-  return { name, image, started: true };
+  const started = !(cur?.running && cur.image === image && !o.rebuild);
+  if (started) {
+    if (cur) await runner('docker', ['rm', '--force', name]);
+    await runner('docker', runArgs({ name, image, boxDir, uid, gid }));
+  }
+  const repo = await seedRepo(boxDir, repoPath, name, runner);
+  return { name, image, started, seeded: repo.seeded };
 }
 
 export async function boxDown(projectId: string, o: BoxDeps = {}) {
