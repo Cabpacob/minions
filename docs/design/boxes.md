@@ -186,7 +186,7 @@ GitHub and Claude Code, and prints PASS or FAIL per criterion) and negative chec
   history the files that the snapshot only masked. *Check:* an unpushed commit and an uncommitted edit survive
   sync → restore (`test/boxes/repos.test.ts`, and live in `scripts/check-box.sh`). Not covered: submodules, and
   secrets that only a pattern would recognise (those pass with the commit).
-- **2.6 The minions team inside, as an option per project.** Trust and bypass prompts answered in advance, a
+- **2.6 The minions team inside, as an option per project** (moved behind stage 4: it is optional). Trust and bypass prompts answered in advance, a
   cheaper coordinator model by default, the worker token handed over by the node. *Check:* the coordinator makes a
   small change and the commit reaches the host.
 - **2.7 Done: internal agents:** `minions agent new|list|start|attach|stop`. *Check:* three agents run at once; each
