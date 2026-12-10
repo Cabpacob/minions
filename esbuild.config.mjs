@@ -1,7 +1,7 @@
 // Bundles src/cli.ts into a single dependency-free dist/cli.js and regenerates schema/config.schema.json.
 import { execFileSync } from 'node:child_process';
 import { build } from 'esbuild';
-import { readFileSync, realpathSync, rmSync, chmodSync, writeFileSync } from 'node:fs';
+import { copyFileSync, readFileSync, realpathSync, rmSync, chmodSync, writeFileSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { sourceFingerprint } from './scripts/source-fingerprint.mjs';
 
@@ -11,7 +11,8 @@ const common = {
   platform: 'node',
   target: 'node22',
   format: 'esm',
-  external: ['node:*'],
+  // The pseudo-terminal module is native: it stays a dependency of the package and is loaded only by the node.
+  external: ['node:*', '@lydell/node-pty'],
   define: { __MINIONS_VERSION__: JSON.stringify(pkg.version) },
   logLevel: 'warning',
 };
@@ -58,6 +59,9 @@ if (!process.argv.includes('--schema-only')) {
   const pluginCli = 'packages/telegram-channel/plugin/server/cli.js';
   await build({ ...common, define: {}, entryPoints: ['packages/telegram-channel/src/bin.ts'], outfile: pluginCli, banner: { js: '#!/usr/bin/env node' } });
   chmodSync(pluginCli, 0o755);
+  // The node's web UI (web/): one script with the terminal emulator inside, next to its page and styles.
+  await build({ bundle: true, platform: 'browser', target: 'es2022', format: 'iife', minify: true, logLevel: 'warning', entryPoints: ['web/app.ts'], outfile: 'dist/web/app.js' });
+  for (const [from, to] of [['web/index.html', 'index.html'], ['web/style.css', 'style.css'], ['node_modules/@xterm/xterm/css/xterm.css', 'xterm.css']]) copyFileSync(from, `dist/web/${to}`);
   // Build stamp read by `minions upgrade` to tell whether the installed CLI matches a checkout.
   // MINIONS_BUILD_KIND=packed is set by install.sh (and by the upgrade's own reinstall) for a packed
   // tarball install; any other build (git-URL prepare, plain `npm run build`) records 'source'.

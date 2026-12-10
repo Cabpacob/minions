@@ -19,7 +19,8 @@ const NAME = /^[a-z0-9][a-z0-9-]{0,30}$/;
 const registryPath = (projectId: string) => join(projectPaths(projectId).boxDir, 'agents.json');
 const load = async (projectId: string): Promise<Registry> => (await readJsonIfExists<Registry>(registryPath(projectId))) ?? { agents: {} };
 const tmux = (projectId: string, args: string[]) => ['exec', containerName(projectId), 'tmux', '-L', SOCKET, ...args];
-export const attachArgs = (projectId: string, name: string) => ['exec', '-it', containerName(projectId), 'tmux', '-L', SOCKET, 'attach', '-t', `=${name}`];
+export const attachArgs = (projectId: string, name: string, term = process.env.TERM ?? 'xterm-256color') =>
+  ['exec', '-it', '-e', `TERM=${term}`, containerName(projectId), 'tmux', '-L', SOCKET, '-u', 'attach', '-t', `=${name}`];
 
 // Claude Code keeps a dialog in ~/.claude/projects/<cwd, every other character as a dash>/<session id>.jsonl.
 const transcript = (projectId: string, a: Agent) =>

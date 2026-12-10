@@ -85,7 +85,8 @@ export async function externalStart(projectId: string, repoPath: string, o: { ru
   if (await externalRunning(projectId, runner)) return { name: EXTERNAL, started: false };
   const { settings, minions } = await prepare(projectId, repoPath, o.cli ?? join(packageRoot(), 'dist', 'cli.js'));
   // --setting-sources user: settings files inside the repository, which internal agents can change, are not read.
-  await runner('tmux', tmux(projectId, ['new-session', '-d', '-s', EXTERNAL, '-x', '200', '-y', '50', '-c', repoPath,
+  // The same tmux settings as inside a box, instead of the owner's own: no status line, wheel scrolling.
+  await runner('tmux', tmux(projectId, ['-f', join(packageRoot(), 'docker', 'box', 'tmux.conf'), 'new-session', '-d', '-s', EXTERNAL, '-x', '200', '-y', '50', '-c', repoPath,
     'claude', '--settings', settings, '--setting-sources', 'user', '--append-system-prompt', prompt(minions)]));
   return { name: EXTERNAL, started: true };
 }

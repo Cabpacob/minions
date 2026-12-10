@@ -235,13 +235,24 @@ data root cloned the project and restored the box with an agent's file and the r
 
 ### Stage 4. Node and the local web UI
 
-- **4.1 `minions node`:** a systemd user service on 127.0.0.1, a one-time sign-in link from `minions ui`, Host and
-  Origin checks, the sync timers.
-- **4.2 Terminal bridge:** several tabs per agent, reconnects; headless workers as read-only logs.
-- **4.3 UI:** projects; a project's agents, terminals, container and sync state; the wizards of stage 3.
+Done, except the Playwright suite in the repository:
 
-*Check:* Playwright against a real node; a request without a session, with a foreign Origin or a foreign Host is
-refused; the port is closed to other machines.
+- **4.1 `minions node start|status|install|uninstall`:** one process on 127.0.0.1, a systemd user service on
+  request; `minions ui` prints a sign-in link that works once; every request needs the node's own Host, a change
+  and a terminal also its own origin, and all but the static page the session cookie. The node syncs every
+  project every 30 minutes and, at most every 5 minutes, after an agent's turn (the request file of step 2.9).
+- **4.2 Terminal bridge:** WebSocket, a pseudo-terminal (`@lydell/node-pty`, prebuilt), `tmux attach`; opening
+  a terminal starts the agent when it is stopped; the browser sends Alt+Enter for Shift+Enter. Open: headless
+  workers as read-only logs (with the team, step 2.6).
+- **4.3 UI** (`web/`, plain TypeScript bundled with xterm.js): each project is drawn as its box, the external
+  agent outside the border and the internal agents inside it; terminals in tabs; dialogs to create and to add a
+  project, with the approval of a public project's first files.
+
+*Check:* `test/node/` (sign-in codes, Host, origin, cookie, the terminal upgrade, the sync loop) and
+`scripts/check-node.sh` live. *Result (2026-12-10):* live, the node refused a browser without a session, a foreign
+Host and a foreign origin, signed in with a code once, started a box and an agent through the API and showed the
+agent's screen over WebSocket; in headless Chromium the UI listed the project, created an agent with one click,
+took Shift+Enter as a new line and opened the external agent's terminal.
 
 ### Stage 5. Other machines
 

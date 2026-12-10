@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>minions</title>
+<link rel="stylesheet" href="/xterm.css">
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<aside id="rail" aria-label="Projects">
+  <header>
+    <h1>minions</h1>
+    <div class="actions">
+      <button id="new-project">New project</button>
+      <button id="add-project">Add project</button>
+    </div>
+  </header>
+  <div id="projects"></div>
+  <p id="notice" role="status"></p>
+</aside>
+<main>
+  <nav id="tabs" aria-label="Open terminals"></nav>
+  <section id="stage">
+    <div id="empty">
+      <p>Pick an agent on the left to open its terminal.</p>
+      <p class="quiet">The external agent works in the project folder on this machine. Internal agents work inside the project's box.</p>
+    </div>
+  </section>
+</main>
+<dialog id="dialog"></dialog>
+<script src="/app.js"></script>
+</body>
+</html>

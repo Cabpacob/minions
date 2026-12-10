@@ -1,0 +1,183 @@
+// The node (docs/design/boxes.md, stage 4): one process per machine that serves the web UI and its API on
+// 127.0.0.1, bridges agent terminals and runs the data syncs. No model runs here.
+import { randomBytes } from 'node:crypto';
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import { mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
+import { extname, join } from 'node:path';
+import { agentList, agentNew, agentStart, agentStop } from '../box/agents.js';
+import { boxDown, boxGit, boxState, boxUp } from '../box/box.js';
+import { externalRunning, externalStart, externalStop } from '../box/external.js';
+import { MinionsError } from '../core/errors.js';
+import { exists } from '../core/fsutil.js';
+import { hostRoot, packageRoot, projectPaths } from '../core/paths.js';
+import { dataStatus, dataSync } from '../data/sync.js';
+import { loadRegistry } from '../host/registry.js';
+import { projectAdd, projectList, projectNew, TEMPLATES } from '../project/project.js';
+import { attachTerminal, type TerminalTarget } from './terminal.js';
+
+export const nodeDir = () => join(hostRoot(), 'node');
+export const nodeInfoPath = () => join(nodeDir(), 'node.json');
+const codesDir = () => join(nodeDir(), 'codes');
+const CODE_TTL_MS = 5 * 60_000;
+const COOKIE = 'minions_session';
+const TYPES: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml' };
+const STATUS: Record<string, number> = { NOT_FOUND: 404, CONFLICT: 409, PRECONDITION: 412, POLICY_DENIED: 403, AUTH_REQUIRED: 401, INVALID_CONFIG: 400 };
+
+export interface NodeHandle { port: number; server: Server; close(): Promise<void> }
+export interface NodeOptions { port?: number; webDir?: string; attach?: typeof attachTerminal }
+
+/** A one-time sign-in code for the browser: a file only this user can write, read once by the node. */
+export async function newLoginCode(): Promise<string> {
+  const code = randomBytes(24).toString('base64url');
+  await mkdir(codesDir(), { recursive: true, mode: 0o700 });
+  await writeFile(join(codesDir(), code), '', { mode: 0o600 });
+  return code;
+}
+
+async function takeLoginCode(code: unknown): Promise<boolean> {
+  if (typeof code !== 'string' || !/^[A-Za-z0-9_-]{20,64}$/.test(code)) return false;
+  const file = join(codesDir(), code);
+  const st = await stat(file).catch(() => null);
+  if (!st) return false;
+  await rm(file, { force: true });
+  return Date.now() - st.mtimeMs < CODE_TTL_MS;
+}
+
+const cookieOf = (req: IncomingMessage) => /(?:^|;\s*)minions_session=([A-Za-z0-9_-]+)/.exec(req.headers.cookie ?? '')?.[1];
+
+async function body(req: IncomingMessage): Promise<Record<string, unknown>> {
+  let text = '';
+  for await (const chunk of req) {
+    text += chunk;
+    if (text.length > 65536) throw new MinionsError('PRECONDITION', 'The request is too large.');
+  }
+  if (!text) return {};
+  try { return JSON.parse(text) as Record<string, unknown>; } catch { throw new MinionsError('INVALID_CONFIG', 'The request is not JSON.'); }
+}
+
+async function repoPathOf(projectId: string): Promise<string> {
+  const entry = (await loadRegistry()).projects[projectId];
+  if (!entry) throw new MinionsError('NOT_FOUND', 'No such project on this machine.');
+  return entry.repoPath;
+}
+
+async function projects() {
+  return Promise.all((await projectList()).map(async (p) => ({
+    ...p,
+    external: await externalRunning(p.projectId).catch(() => false),
+    agents: await agentList(p.projectId).catch(() => []),
+    data: (await exists(projectPaths(p.projectId).dataGitDir)),
+  })));
+}
+
+// One change at a time per project: a box that is being built is not started a second time.
+const queues = new Map<string, Promise<unknown>>();
+function queued<T>(projectId: string, fn: () => Promise<T>): Promise<T> {
+  const next = (queues.get(projectId) ?? Promise.resolve()).catch(() => undefined).then(fn);
+  queues.set(projectId, next);
+  return next;
+}
+
+async function api(method: string, path: string[], req: IncomingMessage): Promise<unknown> {
+  if (method === 'GET' && path.length === 1 && path[0] === 'projects') return { projects: await projects(), templates: TEMPLATES, home: process.env.HOME ?? '' };
+  if (method === 'POST' && path[0] === 'projects' && path[1] === 'new') {
+    const b = await body(req);
+    return projectNew({
+      name: String(b.name ?? ''), parent: String(b.parent ?? ''), template: String(b.template ?? 'base'), public: b.public === true,
+      ...(typeof b.owner === 'string' && b.owner ? { owner: b.owner } : {}), approve: async () => b.approved === true,
+    });
+  }
+  if (method === 'POST' && path[0] === 'projects' && path[1] === 'add') {
+    const b = await body(req);
+    return projectAdd({ target: String(b.target ?? ''), parent: String(b.parent ?? '') });
+  }
+  const [, id, what, name, verb] = path;
+  if (path[0] !== 'projects' || !id) throw new MinionsError('NOT_FOUND', 'No such address.');
+  const repoPath = await repoPathOf(id);
+  if (method === 'GET' && what === 'status') return dataStatus(id);
+  if (method !== 'POST') throw new MinionsError('NOT_FOUND', 'No such address.');
+  if (what === 'box' && name === 'up') return queued(id, () => boxUp(id, repoPath));
+  if (what === 'box' && name === 'rebuild') return queued(id, () => boxUp(id, repoPath, { rebuild: true }));
+  if (what === 'box' && name === 'down') return queued(id, () => boxDown(id));
+  if (what === 'sync') return queued(id, async () => dataSync(id, { repoPath, ...((await boxState(id))?.running ? { inBox: boxGit(id) } : {}) }));
+  if (what === 'external' && name === 'start') return externalStart(id, repoPath);
+  if (what === 'external' && name === 'stop') return externalStop(id);
+  if (what === 'agents' && !name) return agentNew(id, String((await body(req)).name ?? '') || undefined);
+  if (what === 'agents' && name && verb === 'start') return agentStart(id, name);
+  if (what === 'agents' && name && verb === 'stop') return agentStop(id, name);
+  throw new MinionsError('NOT_FOUND', 'No such address.');
+}
+
+export async function startNode(o: NodeOptions = {}): Promise<NodeHandle> {
+  const webDir = o.webDir ?? join(packageRoot(), 'dist', 'web');
+  const attach = o.attach ?? attachTerminal;
+  const sessions = new Set<string>();
+  let port = o.port ?? 7717;
+  const hosts = () => new Set([`127.0.0.1:${port}`, `localhost:${port}`]);
+  const origins = () => new Set([...hosts()].map((h) => `http://${h}`));
+  const send = (res: ServerResponse, status: number, value: unknown) => {
+    res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+    res.end(JSON.stringify(value));
+  };
+  // A page of another site cannot reach the node: the Host must be ours (no DNS rebinding), a change must come from
+  // our own origin, and everything but the static page needs the session cookie.
+  const allowed = (req: IncomingMessage, change: boolean) =>
+    hosts().has(req.headers.host ?? '') && (!change || origins().has(req.headers.origin ?? '')) && sessions.has(cookieOf(req) ?? '');
+
+  const server = createServer(async (req, res) => {
+    try {
+      const url = new URL(req.url ?? '/', 'http://node');
+      const method = req.method ?? 'GET';
+      if (!hosts().has(req.headers.host ?? '')) return send(res, 403, { ok: false, error: { code: 'POLICY_DENIED', message: 'Unknown host.' } });
+      if (url.pathname === '/api/login' && method === 'POST') {
+        if (!origins().has(req.headers.origin ?? '') || !(await takeLoginCode((await body(req)).code))) {
+          return send(res, 401, { ok: false, error: { code: 'AUTH_REQUIRED', message: 'This sign-in link is used up or too old.', hint: 'Run `minions ui` for a new one.' } });
+        }
+        const session = randomBytes(32).toString('base64url');
+        sessions.add(session);
+        res.setHeader('set-cookie', `${COOKIE}=${session}; HttpOnly; SameSite=Strict; Path=/`);
+        return send(res, 200, { ok: true });
+      }
+      if (url.pathname.startsWith('/api/')) {
+        if (!allowed(req, method !== 'GET')) return send(res, 401, { ok: false, error: { code: 'AUTH_REQUIRED', message: 'Not signed in.', hint: 'Run `minions ui` and open the link it prints.' } });
+        return send(res, 200, { ok: true, data: await api(method, url.pathname.split('/').filter(Boolean).slice(1), req) });
+      }
+      const file = url.pathname === '/' ? 'index.html' : url.pathname.slice(1);
+      if (!/^[A-Za-z0-9._-]+$/.test(file) || !TYPES[extname(file)]) return send(res, 404, { ok: false, error: { code: 'NOT_FOUND', message: 'No such page.' } });
+      const data = await readFile(join(webDir, file)).catch(() => null);
+      if (!data) return send(res, 404, { ok: false, error: { code: 'NOT_FOUND', message: 'No such page.' } });
+      res.writeHead(200, { 'content-type': TYPES[extname(file)]!, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'content-security-policy': "default-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' ws://127.0.0.1:* ws://localhost:*" });
+      res.end(data);
+    } catch (e) {
+      const err = e instanceof MinionsError ? e : new MinionsError('INTERNAL', (e as Error).message);
+      send(res, STATUS[err.code] ?? 500, { ok: false, error: { code: err.code, message: err.message, ...(err.hint ? { hint: err.hint } : {}) } });
+    }
+  });
+
+  const { WebSocketServer } = await import('ws');
+  const wss = new WebSocketServer({ noServer: true });
+  server.on('upgrade', (req, socket, head) => {
+    const url = new URL(req.url ?? '/', 'http://node');
+    if (url.pathname !== '/api/term' || !allowed(req, true)) { socket.destroy(); return; }
+    wss.handleUpgrade(req, socket, head, (ws) => {
+      const q = url.searchParams;
+      const target: TerminalTarget = { projectId: q.get('project') ?? '', agent: q.get('agent') ?? '', cols: Number(q.get('cols')) || 120, rows: Number(q.get('rows')) || 40 };
+      void repoPathOf(target.projectId).then((repoPath) => attach(ws, target, repoPath)).catch((e: Error) => { ws.send(`\r\n${e.message}\r\n`); ws.close(); });
+    });
+  });
+
+  await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(port, '127.0.0.1', resolve); });
+  const address = server.address();
+  if (address && typeof address === 'object') port = address.port;
+  await mkdir(nodeDir(), { recursive: true, mode: 0o700 });
+  for (const stale of await readdir(codesDir()).catch(() => [] as string[])) await rm(join(codesDir(), stale), { force: true });
+  await writeFile(nodeInfoPath(), `${JSON.stringify({ port, pid: process.pid })}\n`, { mode: 0o600 });
+  return {
+    port, server,
+    close: async () => {
+      for (const c of wss.clients) c.terminate();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      await rm(nodeInfoPath(), { force: true });
+    },
+  };
+}

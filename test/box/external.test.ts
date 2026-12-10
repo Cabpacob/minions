@@ -64,6 +64,7 @@ describe('externalStart', () => {
     expect(await externalStart(ID, '/work/app', { runner, cli: '/pkg/dist/cli.js' })).toEqual({ name: 'external', started: true });
     const start = calls.find((c) => c.includes('new-session'))!;
     const dir = projectPaths(ID).dir;
+    expect(start[start.indexOf('-f') + 1]).toMatch(/docker\/box\/tmux\.conf$/);
     expect(start).toEqual(expect.arrayContaining(['-L', 'minions-ext-3f2b8c1e', '-s', 'external', '-c', '/work/app', 'claude', '--settings', join(dir, 'external-settings.json'), '--setting-sources', 'user']));
     expect(start.at(-1)).toContain(`${join(dir, 'bin', 'minions')} box up|down`);
     expect(readFileSync(join(dir, 'bin', 'minions'), 'utf8')).toContain("'/pkg/dist/cli.js' \"$@\"");

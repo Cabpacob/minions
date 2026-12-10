@@ -6,6 +6,7 @@ import { register as registerRuntime } from './runtime/commands.js';
 import { register as registerBacklog } from './backlog/commands.js';
 import { register as registerBox } from './box/commands.js';
 import { register as registerData } from './data/commands.js';
+import { register as registerNode } from './node/commands.js';
 import { register as registerProject } from './project/commands.js';
 import { applySurface } from './surface.js';
 
@@ -22,6 +23,7 @@ export function buildProgram(): Command {
   registerData(program);
   registerBox(program);
   registerProject(program);
+  registerNode(program);
   applySurface(program);
   return program;
 }
