@@ -1,0 +1,8 @@
+# Build context is the package root; only package.json, dist/ and templates/ are needed.
+*
+!package.json
+!dist/
+!dist/**
+!templates/
+!templates/**
+dist/**/*.map

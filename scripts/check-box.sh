@@ -1,19 +1,23 @@
 #!/usr/bin/env bash
-# Live check of the box container (docs/design/boxes.md, step 0.1): builds the box image, starts a container on
-# a temporary box directory and checks that it is locked down, that everything it writes lands in box/internal
-# and that Claude Code starts inside tmux. Prints PASS or FAIL per criterion and exits non-zero on any FAIL.
+# Live check of the box (docs/design/boxes.md, steps 0.1 and 2.1-2.3): `minions box up` on a temporary project
+# builds the image and starts the container; the script then checks that the container is locked down, that
+# everything it writes lands in box/internal, that Claude Code starts inside tmux and that the project's
+# .minions/Dockerfile is built on top. Prints PASS or FAIL per criterion and exits non-zero on any FAIL.
 #
 #   scripts/check-box.sh            run the checks and remove the container
-#   scripts/check-box.sh --keep     leave the container and its box for a manual login check; the last lines
-#                                   say how to attach
+#   scripts/check-box.sh --keep     leave the container and its box for a manual check; the last lines say
+#                                   how to attach and how to remove it
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 KEEP=0; [ "${1:-}" = "--keep" ] && KEEP=1
-IMAGE="minions-box:check"
-NAME="minions-box-check-$$"
+CLI="node $ROOT/dist/cli.js"
 TMP="$(mktemp -d)"
-BOX="$TMP/box"
+ID="$(node -e 'console.log(crypto.randomUUID())')"
+NAME="minions-box-${ID:0:8}"
+export MINIONS_HOME="$TMP/home"
+BOX="$MINIONS_HOME/projects/$ID/box"
+REPO="$TMP/repo"
 FAILED=0
 
 pass() { echo "PASS  $1"; }
@@ -32,21 +36,18 @@ cleanup() {
 }
 trap cleanup EXIT
 
-# Image: the packed CLI of this checkout plus the pinned tools.
-(cd "$ROOT" && npm run build >/dev/null && npm pack --silent --pack-destination "$TMP" >/dev/null) || { echo "npm pack failed"; exit 2; }
-mkdir "$TMP/ctx" && mv "$TMP"/minions-*.tgz "$TMP/ctx/minions.tgz" && cp "$ROOT/docker/box/Dockerfile" "$TMP/ctx/"
-check "the image builds" "docker build -q -t $IMAGE $TMP/ctx"
+(cd "$ROOT" && npm run build >/dev/null) || { echo "build failed"; exit 2; }
+mkdir -p "$REPO" "$MINIONS_HOME"
+git -C "$REPO" init -q
+node -e '
+  const [home, id, repo] = process.argv.slice(1);
+  require("fs").writeFileSync(home + "/registry.json", JSON.stringify({ version: 1, projects: { [id]: { gitCommonDir: repo + "/.git", repoPath: repo, visibility: "private" } } }));
+' "$MINIONS_HOME" "$ID" "$(cd "$REPO" && pwd -P)"
+cd "$REPO"
 
-# Box: everything writable comes from here; passwd and group give the host uid the name `agent`.
-mkdir -p "$BOX/internal/home" "$BOX/internal/workspace" "$BOX/internal/tmp" "$BOX/etc"
-printf 'root:x:0:0:root:/root:/bin/sh\nagent:x:%s:%s::/home/agent:/bin/bash\n' "$(id -u)" "$(id -g)" > "$BOX/etc/passwd"
-printf 'root:x:0:\nagent:x:%s:\n' "$(id -g)" > "$BOX/etc/group"
-docker run -d --name "$NAME" --init --read-only --cap-drop ALL --security-opt no-new-privileges \
-  --user "$(id -u):$(id -g)" --pids-limit 512 --memory 6g --cpus 4 \
-  -v "$BOX/internal/home:/home/agent" -v "$BOX/internal/workspace:/workspace" -v "$BOX/internal/tmp:/tmp" \
-  -v "$BOX/etc/passwd:/etc/passwd:ro" -v "$BOX/etc/group:/etc/group:ro" \
-  "$IMAGE" >/dev/null || { fail "the container starts"; exit 1; }
-pass "the container starts"
+check "box up builds the image and starts the container" "$CLI box up"
+check "box status says running" "$CLI box status | grep -q ': running on minions-box:'"
+check "a second box up changes nothing" "$CLI box up | grep -q 'already running'"
 
 for tool in "claude --version" "tmux -V" "git --version" "backlog --version" "minions --version"; do
   check "inside: $tool" "in_box $tool"
@@ -57,7 +58,7 @@ inspect() { docker inspect -f "$1" "$NAME"; }
 check "root filesystem is read-only" "[ \"\$(inspect '{{.HostConfig.ReadonlyRootfs}}')\" = true ]"
 check "not privileged, all capabilities dropped" "[ \"\$(inspect '{{.HostConfig.Privileged}} {{.HostConfig.CapDrop}}')\" = 'false [ALL]' ]"
 check "no-new-privileges is set" "inspect '{{.HostConfig.SecurityOpt}}' | grep -q no-new-privileges"
-check "no Docker socket, no host network or pid namespace" "! inspect '{{range .Mounts}}{{.Source}} {{end}}' | grep -q docker.sock && [ \"\$(inspect '{{.HostConfig.NetworkMode}} {{.HostConfig.PidMode}}')\" != 'host host' ] && [ \"\$(inspect '{{.HostConfig.PidMode}}')\" != host ]"
+check "no Docker socket, no host network or pid namespace" "! inspect '{{range .Mounts}}{{.Source}} {{end}}' | grep -q docker.sock && [ \"\$(inspect '{{.HostConfig.NetworkMode}}')\" != host ] && [ \"\$(inspect '{{.HostConfig.PidMode}}')\" != host ]"
 check "every mount comes from the box" "[ -z \"\$(inspect '{{range .Mounts}}{{println .Source}}{{end}}' | grep -v \"^$BOX/\" | grep -v '^\$')\" ]"
 
 for path in /etc/x /usr/local/x /opt/x /var/tmp/x /root/x /x; do
@@ -66,16 +67,27 @@ done
 check "writes inside the mounts work" "in_box sh -c 'echo a > /home/agent/a && echo b > /workspace/b && echo c > /tmp/c'"
 check "the host sees them in box/internal, owned by this user" "[ \"\$(stat -c %u $BOX/internal/home/a $BOX/internal/workspace/b $BOX/internal/tmp/c | sort -u)\" = \"\$(id -u)\" ]"
 
-# Claude Code in tmux: the terminal UI must come up (its first screen asks to log in or to pick a theme).
+# Claude Code in tmux: the terminal UI must come up (its first screen asks to pick a theme and to log in).
 in_box tmux new-session -d -s agent -x 120 -y 40 -c /workspace claude
 sleep 8
 check "Claude Code runs in a tmux session" "in_box tmux has-session -t agent"
 check "its screen is drawn" "[ \$(in_box tmux capture-pane -p -t agent | tr -d '[:space:]' | wc -c) -gt 40 ]"
-in_box tmux capture-pane -p -t agent | sed -n '1,12p' | sed 's/^/      | /'
 
 # Docker itself adds /usr/sbin/docker-init for --init; nothing else may differ from the image.
 check "nothing was written outside the mounts (docker diff is empty)" "[ -z \"\$(docker diff $NAME | grep -vxE 'C /usr|C /usr/sbin|A /usr/sbin/docker-init')\" ]"
-docker restart -t 2 "$NAME" >/dev/null
-check "files survive a container restart" "[ \"\$(in_box cat /home/agent/a /workspace/b)\" = \"\$(printf 'a\nb')\" ]"
+
+# The project's own image: .minions/Dockerfile on top of the box image.
+mkdir -p "$REPO/.minions"
+printf 'FROM minions-box\nRUN echo project > /opt/project-marker\n' > "$REPO/.minions/Dockerfile"
+check "box up builds the project Dockerfile and replaces the container" "$CLI box up | grep -q ': started on minions-box-${ID:0:8}:'"
+check "the project's layer is in the container" "[ \"\$(in_box cat /opt/project-marker)\" = project ]"
+check "files in the box survived the new container" "[ \"\$(in_box cat /home/agent/a /workspace/b)\" = \"\$(printf 'a\nb')\" ]"
+
+if [ "$KEEP" = 0 ]; then
+  check "box down removes the container" "$CLI box down && ! docker container inspect $NAME"
+  check "the box directory stays" "[ -f $BOX/internal/home/a ]"
+else
+  in_box tmux new-session -d -s agent -x 120 -y 40 -c /workspace claude
+fi
 
 exit $FAILED

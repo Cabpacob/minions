@@ -150,11 +150,14 @@ GitHub and Claude Code, and prints PASS or FAIL per criterion) and negative chec
 
 ### Stage 2. Box
 
-- **2.1 Base image `minions-box`:** pinned Node, git, tmux, Claude Code, Backlog.md and minions from this
-  repository. *Check:* built by a script; `minions doctor` passes inside.
-- **2.2 Project image:** `.minions/Dockerfile` (`FROM minions-box`), rebuilt only by `minions box rebuild`.
-- **2.3 `minions box up|down|status|rebuild`.** No privileges, no Docker socket, no keys, resource limits, read-only
-  root. *Check:* `docker inspect` shows each property; a write outside `box/internal` fails; `docker diff` is empty.
+- **2.1 Done: base image `minions-box`:** pinned Node, git, tmux, Claude Code, Backlog.md and minions from this
+  repository, built by `minions box up` when missing.
+- **2.2 Done: project image:** `.minions/Dockerfile` (`FROM minions-box`), built on top when the repository has
+  one; `minions box rebuild` builds both again without the cache.
+- **2.3 Done: `minions box up|down|status|rebuild`.** No privileges, no Docker socket, no keys, resource limits,
+  read-only root. *Check:* `scripts/check-box.sh`, 30 criteria: `docker inspect` shows each property, a write
+  outside `box/internal` fails, `docker diff` is empty, the project's layer is there, the box survives a new
+  container.
 - **2.4 Project code.** The box has its own clone and exchanges git bundles with the host. The node pushes agent
   branches to the main repository only when GitHub says it is private; nothing goes to a public one before stage 6.
 - **2.5 Unpushed commits** of every repository inside the box go to the data repository as `code/*` branches.

@@ -1,0 +1,97 @@
+// The box of a project: its image and its container (docs/design/boxes.md, "Architecture"). Everything the
+// container can write is bind-mounted from box/internal; its root filesystem is read-only.
+import { existsSync } from 'node:fs';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { MinionsError } from '../core/errors.js';
+import { run, type Runner } from '../core/exec.js';
+import { sha256 } from '../core/fsutil.js';
+import { packageRoot, projectPaths, shortId } from '../core/paths.js';
+
+export interface BoxDeps { runner?: Runner; uid?: number; gid?: number; root?: string }
+export type BoxState = { running: boolean; image: string } | null;
+
+const BASE = 'minions-box';
+const BUILD_TIMEOUT_MS = 30 * 60_000;
+export const containerName = (projectId: string) => `${BASE}-${shortId(projectId)}`;
+
+export function runArgs(o: { name: string; image: string; boxDir: string; uid: number; gid: number }): string[] {
+  const bind = (source: string, target: string, readonly = false) => ['--mount', `type=bind,source=${source},target=${target}${readonly ? ',readonly' : ''}`];
+  return ['run', '--detach', '--name', o.name, '--init', '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges',
+    '--user', `${o.uid}:${o.gid}`, '--pids-limit', '2048', '--memory', '6g', '--cpus', '4', '--restart', 'unless-stopped',
+    ...bind(join(o.boxDir, 'internal', 'home'), '/home/agent'), ...bind(join(o.boxDir, 'internal', 'workspace'), '/workspace'),
+    ...bind(join(o.boxDir, 'internal', 'tmp'), '/tmp'),
+    ...bind(join(o.boxDir, 'etc', 'passwd'), '/etc/passwd', true), ...bind(join(o.boxDir, 'etc', 'group'), '/etc/group', true),
+    o.image];
+}
+
+// passwd and group give the owner's uid the name `agent` inside the container, whatever that uid is.
+async function ensureBoxDirs(boxDir: string, uid: number, gid: number): Promise<void> {
+  for (const d of ['internal/home', 'internal/workspace', 'internal/tmp', 'etc']) await mkdir(join(boxDir, d), { recursive: true, mode: 0o700 });
+  await writeFile(join(boxDir, 'etc', 'passwd'), `root:x:0:0:root:/root:/bin/sh\nagent:x:${uid}:${gid}::/home/agent:/bin/bash\n`);
+  await writeFile(join(boxDir, 'etc', 'group'), `root:x:0:\nagent:x:${gid}:\n`);
+}
+
+async function requireDocker(runner: Runner): Promise<void> {
+  const r = await runner('docker', ['version', '--format', '{{.Server.Version}}'], { allowFailure: true, timeoutMs: 20_000 }).catch(() => null);
+  if (!r || r.code !== 0) throw new MinionsError('DOCKER_UNAVAILABLE', 'Docker is not reachable.', 'Start Docker (`sudo systemctl start docker`) and check that your user may use it (`docker version`).');
+}
+
+const hasImage = async (tag: string, runner: Runner) => (await runner('docker', ['image', 'inspect', '--format', '{{.Id}}', tag], { allowFailure: true })).code === 0;
+
+async function baseTag(root: string): Promise<string> {
+  const stamp = sha256(Buffer.concat([await readFile(join(root, 'docker', 'box', 'Dockerfile')), await readFile(join(root, 'dist', 'cli.js'))]));
+  return `${BASE}:${stamp.slice(0, 12)}`;
+}
+
+// The project's `.minions/Dockerfile` on top of the box image, or the box image itself; built when missing.
+export async function ensureImage(projectId: string, repoPath: string, o: BoxDeps & { rebuild?: boolean } = {}): Promise<string> {
+  const runner = o.runner ?? run;
+  const root = o.root ?? packageRoot();
+  const fresh = o.rebuild ? ['--no-cache'] : [];
+  const base = await baseTag(root);
+  if (o.rebuild || !(await hasImage(base, runner))) {
+    await runner('docker', ['build', '--quiet', ...fresh, '--file', join(root, 'docker', 'box', 'Dockerfile'), '--tag', base, root], { timeoutMs: BUILD_TIMEOUT_MS });
+  }
+  // A project Dockerfile says `FROM minions-box`.
+  await runner('docker', ['tag', base, `${BASE}:latest`]);
+  const file = join(repoPath, '.minions', 'Dockerfile');
+  if (!existsSync(file)) return base;
+  const tag = `${BASE}-${shortId(projectId)}:${sha256(base + (await readFile(file, 'utf8'))).slice(0, 12)}`;
+  if (o.rebuild || !(await hasImage(tag, runner))) {
+    await runner('docker', ['build', '--quiet', ...fresh, '--file', file, '--tag', tag, join(repoPath, '.minions')], { timeoutMs: BUILD_TIMEOUT_MS });
+  }
+  return tag;
+}
+
+export async function boxState(projectId: string, runner: Runner = run): Promise<BoxState> {
+  const r = await runner('docker', ['container', 'inspect', '--format', '{{.State.Running}} {{.Config.Image}}', containerName(projectId)], { allowFailure: true });
+  if (r.code !== 0) return null;
+  const [running, image] = r.stdout.trim().split(' ');
+  return { running: running === 'true', image: image ?? '' };
+}
+
+export async function boxUp(projectId: string, repoPath: string, o: BoxDeps & { rebuild?: boolean } = {}) {
+  const runner = o.runner ?? run;
+  await requireDocker(runner);
+  const boxDir = projectPaths(projectId).boxDir;
+  const name = containerName(projectId);
+  const image = await ensureImage(projectId, repoPath, o);
+  const uid = o.uid ?? process.getuid!();
+  const gid = o.gid ?? process.getgid!();
+  await ensureBoxDirs(boxDir, uid, gid);
+  const cur = await boxState(projectId, runner);
+  if (cur?.running && cur.image === image && !o.rebuild) return { name, image, started: false };
+  if (cur) await runner('docker', ['rm', '--force', name]);
+  await runner('docker', runArgs({ name, image, boxDir, uid, gid }));
+  return { name, image, started: true };
+}
+
+export async function boxDown(projectId: string, o: BoxDeps = {}) {
+  const runner = o.runner ?? run;
+  const name = containerName(projectId);
+  const cur = await boxState(projectId, runner);
+  if (cur?.running) await runner('docker', ['stop', '--time', '10', name], { timeoutMs: 60_000 });
+  if (cur) await runner('docker', ['rm', '--force', name]);
+  return { name, stopped: !!cur };
+}
