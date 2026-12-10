@@ -106,6 +106,21 @@ describe('patterns', () => {
     expect(r.text.endsWith(' — конец')).toBe(true);
   });
 
+  it('masks secret keys with a prefix or in camelCase', () => {
+    for (const text of [tok('{"peer', 'Token":"', '0123456789abcdef0123456789abcdef"}'), tok('csrf_', 'token: ', 'a1b2c3d4e5f6a7b8c9d0'),
+      tok('The to', 'ken: ', 'a1b2c3d4e5f6a7b8c9d0', '. Keep it.')]) {
+      expect(mask(text).masked, text).toBe(1);
+    }
+  });
+
+  it('leaves code and shell references alone', () => {
+    for (const text of ['token = get_token_from_environment()', '{"x-api-key": make_key_value_now()}', 'GEMINI_API_KEY=${GEMINI_API_KEY:-}',
+      'GH_TOKEN=$(gh auth token)', 'API_SECRET = load_secret("name")', 'zenity --password --title=sudo',
+      'e.ProgressType=e.ProgressToken=e.MessageType1=e.OtherThing2=void 0', 'token=this.state.session1.value']) {
+      expect(mask(text).masked, text).toBe(0);
+    }
+  });
+
   it('leaves placeholders, earlier masks and plain prose alone', () => {
     for (const text of ['API_TOKEN=${API_TOKEN}', 'password: "<your-password>"', 'GITHUB_TOKEN=[REDACTED****]',
       'The password field must be filled in.', 'next_page_token: abcdefghijklmnopqrstu']) {

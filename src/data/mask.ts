@@ -7,6 +7,8 @@ type Pattern = readonly [name: string, re: RegExp, triggers: readonly string[]];
 // A quote, possibly backslash-escaped (JSON inside JSON).
 const Q = `\\\\*["']`;
 const re = (src: string, flags = '') => new RegExp(src, `dg${flags}`);
+const KEY = '\\b[A-Za-z0-9_-]*(?:api[_-]?key|apikey|app[_-]?key|client[_-]?secret|secret[_-]?key|access[_-]?key|private[_-]?key|api[_-]?hash|secret|token|passw(?:or)?d|passwd)';
+const KEY_TRIGGERS = ['ey', 'EY', 'oken', 'OKEN', 'ecret', 'ECRET', 'ash', 'ASH', 'assw', 'ASSW'];
 
 // The last capture group is the secret value; a pattern runs only when one of its triggers occurs.
 export const PATTERNS: readonly Pattern[] = [
@@ -29,14 +31,15 @@ export const PATTERNS: readonly Pattern[] = [
   ['authorization header', /[Aa]uthorization\\*["']?\s*[:=]\s*\\*["']?(?:Bearer|Basic|Token|token)\s+([A-Za-z0-9._~+/=-]{16,})/dg, ['uthorization']],
   ['bearer token', /\bBearer\s+([A-Za-z0-9._~+/=-]{20,})/dg, ['Bearer']],
   ['cookie header', /\b(?:Set-)?[Cc]ookie\\*["']?\s*:\s*\\*["']?([^\s=;"'\\]+=[^\n"'\\]{8,})/dg, ['ookie']],
-  ['secret-named field', re(`\\b(?:x-api-key|x-auth-token|api[_-]?key|apikey|app[_-]?key|client[_-]?secret|secret[_-]?key|access[_-]?key|private[_-]?key|auth[_-]?token|access[_-]?token|refresh[_-]?token|id[_-]?token|session[_-]?token|bot[_-]?token|api[_-]?hash|secret|token)${Q}?\\s*[:=]\\s*${Q}?([A-Za-z0-9._~+/=-]{16,})`, 'i'),
-    ['ey', 'EY', 'oken', 'OKEN', 'ecret', 'ECRET', 'ash', 'ASH']],
-  ['env-style secret', /\b([A-Z][A-Z0-9_]{2,48}(?:TOKEN|SECRET|PASSWORD|PASSWD|API_KEY|APIKEY|ACCESS_KEY|PRIVATE_KEY|CREDENTIALS?|SESSION))\s*[=:]\s*[`"']?([^\s"'`\\,;)]{8,})/dg,
+  ['secret-named field, quoted', re(`${KEY}${Q}?\\s*[:=]\\s*${Q}([A-Za-z0-9._~+/-]{16,}={0,2})${Q}`, 'i'), KEY_TRIGGERS],
+  // A bare value must hold a digit and must not be code: a call (`token = getToken()`) or a property chain.
+  ['secret-named field, bare', re(`${KEY}${Q}?\\s*[:=]\\s*((?=[A-Za-z0-9_~+/-]*\\d)[A-Za-z0-9_~+/-]{16,}={0,2})(?![(A-Za-z0-9_~+/=-]|\\.[A-Za-z0-9_])`, 'i'), KEY_TRIGGERS],
+  ['env-style secret', /\b([A-Z][A-Z0-9_]{2,48}(?:TOKEN|SECRET|PASSWORD|PASSWD|API_KEY|APIKEY|ACCESS_KEY|PRIVATE_KEY|CREDENTIALS?|SESSION))\s*[=:]\s*[`"']?([^\s"'`\\,;()]{8,})(?=[\s"'`\\,;)]|$)/dg,
     ['TOKEN', 'SECRET', 'PASSW', 'KEY', 'CREDENTIAL', 'SESSION']],
   ['password assignment', re(`(?:^|[^A-Za-z])(?:password|passwd|passwort|passphrase|pwd)${Q}?\\s*[:=]\\s*${Q}([^"'\\\\\\n]{4,128})${Q}`, 'i'),
     ['assw', 'ASSW', 'pwd', 'Pwd', 'PWD', 'assphrase', 'ASSPHRASE']],
-  ['password parameter', /(?:[?&;](?:password|passwd|pass|pwd)=|\s--?(?:password|passwd|pass)[= ])([^\s&"'#\\]{4,128})/dgi, ['ass', 'ASS', 'pwd', 'PWD']],
-  ['password field in a page snapshot', /(?:textbox|searchbox|input)\s+\\*"[^"\\\n]{0,60}(?:[Pp]assw|[Pp]asscode|[Pp]assphrase|PIN)[^"\\\n]{0,60}\\*"(?:\s*\[[^\]\n\\]{0,40}\])*:[ ]?([^\n\\"]{1,200})/dg,
+  ['password parameter', /(?:[?&;](?:password|passwd|pass|pwd)=|\s--?(?:password|passwd|pass)[= ])([^\s&"'#\\-][^\s&"'#\\]{3,127})/dgi, ['ass', 'ASS', 'pwd', 'PWD']],
+  ['password field in a page snapshot', /(?:textbox|searchbox|input)\s+\\*"[^"\\\n]{0,60}(?:[Pp]assw|[Pp]asscode|[Pp]assphrase|PIN)[^"\\\n]{0,60}\\*"(?:\s*\[[^\]\n\\]{0,40}\])*:[ ]?([^\s\\"]{4,200})/dg,
     ['assw', 'asscode', 'assphrase', 'PIN']],
   ['password typed by script', re(`(?:fill|type|pressSequentially|setValue|sendKeys)\\(\\s*${Q}[^"'\\n]{0,120}(?:assw|asscode)[^"'\\n]{0,60}${Q}\\s*,\\s*${Q}([^"'\\\\\\n]{4,128})${Q}`),
     ['assw', 'asscode']],
@@ -46,7 +49,7 @@ export const PATTERNS: readonly Pattern[] = [
     ['assw', 'ASSW']],
 ];
 
-const PLACEHOLDER = /^(?:\$\{?[A-Za-z_][A-Za-z0-9_.]*\}?|<[^>]*>|\[[^\]]*\]|\{\{[^}]*\}\}|x{3,}|\.{3,}|null|undefined|true|false|none|string|required|optional|changeme|change-me|password|passwort|your[-_ ]?(?:password|token|key|secret)[-_a-z]*|process\.env\.[a-z_]+|os\.environ\S*|env\.[a-z_]+|example|dummy|test|testing|secret|token|foo|bar)$/i;
+const PLACEHOLDER = /^(?:\$\{[^}]*\}?|\$\([^)]*\)?|\$[A-Za-z_][A-Za-z0-9_.]*|<[^>]*>|\[[^\]]*\]|\{\{[^}]*\}\}|x{3,}|\.{3,}|null|undefined|true|false|none|string|required|optional|changeme|change-me|password|passwort|your[-_ ]?(?:password|token|key|secret)[-_a-z]*|process\.env\.[a-z_]+|os\.environ\S*|env\.[a-z_]+|example|dummy|test|testing|secret|token|foo|bar)$/i;
 
 export const isPlaceholder = (v: string): boolean => PLACEHOLDER.test(v) || v.includes('REDACTED') || /^(.)\1*$/.test(v);
 
