@@ -63,6 +63,16 @@ the repository).
 | `minions project doctor`. | Says what this machine lacks (git, gh with a login, Docker, tmux, the GitHub key). | `check-project.sh`; `test/project/doctor.test.ts`. |
 | `minions project new <name> --template python`, or New project in the UI. | Folder, both repositories, the image from the template, a running box, a first save: one command. | `check-project.sh`. |
 
+## Review
+
+The code that stands between machines, between a box and the host, and between a box and a public repository
+(`src/node/peers.ts`, `src/node/lan.ts`, `src/node/server.ts`, `src/data/publish.ts`, `src/box/host-browser.ts`) was
+read by a second reviewer who was asked to break its promises. It found fourteen ways, two of them serious: an
+empty pairing code could pair a waiting machine, and a box could race the node into deleting files outside the
+box through the host browser's request file. All fourteen are fixed, each with a test that fails without the fix:
+`test/node/peers.test.ts`, `test/node/server.test.ts`, `test/boxes/lan.test.ts`, `test/boxes/publish.test.ts`,
+`test/box/host-browser.test.ts`.
+
 ## Open
 
 - Two real machines for section 1, and a temporary public repository on GitHub for section 4: both need the owner.
