@@ -34,8 +34,10 @@ export const PATTERNS: readonly Pattern[] = [
   ['secret-named field, quoted', re(`${KEY}${Q}?\\s*[:=]\\s*${Q}([A-Za-z0-9._~+/-]{16,}={0,2})${Q}`, 'i'), KEY_TRIGGERS],
   // A bare value must hold a digit and must not be code: a call (`token = getToken()`) or a property chain.
   ['secret-named field, bare', re(`${KEY}${Q}?\\s*[:=]\\s*((?=[A-Za-z0-9_~+/-]*\\d)[A-Za-z0-9_~+/-]{16,}={0,2})(?![(A-Za-z0-9_~+/=-]|\\.[A-Za-z0-9_])`, 'i'), KEY_TRIGGERS],
-  ['env-style secret', /\b([A-Z][A-Z0-9_]{2,48}(?:TOKEN|SECRET|PASSWORD|PASSWD|API_KEY|APIKEY|ACCESS_KEY|PRIVATE_KEY|CREDENTIALS?|SESSION))\s*[=:]\s*[`"']?([^\s"'`\\,;()]{8,})(?=[\s"'`\\,;)]|$)/dg,
-    ['TOKEN', 'SECRET', 'PASSW', 'KEY', 'CREDENTIAL', 'SESSION']],
+  ['env-style secret', /\b([A-Z][A-Z0-9_]{2,48}(?:TOKEN|SECRET|PASSWORD|PASSWD|API_KEY|APIKEY|ACCESS_KEY|PRIVATE_KEY|CREDENTIALS?))\s*[=:]\s*[`"']?([^\s"'`\\,;()]{8,})(?=[\s"'`\\,;)]|$)/dg,
+    ['TOKEN', 'SECRET', 'PASSW', 'KEY', 'CREDENTIAL']],
+  // Only a long value: a session string is a secret, a session name (`MINIONS_SESSION=session:terminal`) is not.
+  ['env-style session', /\b([A-Z][A-Z0-9_]{2,48}SESSION)\s*[=:]\s*[`"']?([^\s"'`\\,;()]{32,})(?=[\s"'`\\,;)]|$)/dg, ['SESSION']],
   ['password assignment', re(`(?:^|[^A-Za-z])(?:password|passwd|passwort|passphrase|pwd)${Q}?\\s*[:=]\\s*${Q}([^"'\\\\\\n]{4,128})${Q}`, 'i'),
     ['assw', 'ASSW', 'pwd', 'Pwd', 'PWD', 'assphrase', 'ASSPHRASE']],
   ['password parameter', /(?:[?&;](?:password|passwd|pass|pwd)=|\s--?(?:password|passwd|pass)[= ])([^\s&"'#\\-][^\s&"'#\\]{3,127})/dgi, ['ass', 'ASS', 'pwd', 'PWD']],

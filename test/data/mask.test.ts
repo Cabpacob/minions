@@ -108,7 +108,7 @@ describe('patterns', () => {
 
   it('masks secret keys with a prefix or in camelCase', () => {
     for (const text of [tok('{"peer', 'Token":"', '0123456789abcdef0123456789abcdef"}'), tok('csrf_', 'token: ', 'a1b2c3d4e5f6a7b8c9d0'),
-      tok('The to', 'ken: ', 'a1b2c3d4e5f6a7b8c9d0', '. Keep it.')]) {
+      tok('The to', 'ken: ', 'a1b2c3d4e5f6a7b8c9d0', '. Keep it.'), tok('CHAT_SESS', 'ION=', '1Ab2Cd3Ef4Gh5Ij6Kl7Mn8Op9Qr0St1Uv2Wx3Yz')]) {
       expect(mask(text).masked, text).toBe(1);
     }
   });
@@ -116,7 +116,8 @@ describe('patterns', () => {
   it('leaves code and shell references alone', () => {
     for (const text of ['token = get_token_from_environment()', '{"x-api-key": make_key_value_now()}', 'GEMINI_API_KEY=${GEMINI_API_KEY:-}',
       'GH_TOKEN=$(gh auth token)', 'API_SECRET = load_secret("name")', 'zenity --password --title=sudo',
-      'e.ProgressType=e.ProgressToken=e.MessageType1=e.OtherThing2=void 0', 'token=this.state.session1.value']) {
+      'e.ProgressType=e.ProgressToken=e.MessageType1=e.OtherThing2=void 0', 'token=this.state.session1.value',
+      'MINIONS_SESSION=session:terminal']) {
       expect(mask(text).masked, text).toBe(0);
     }
   });
