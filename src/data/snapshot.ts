@@ -45,7 +45,7 @@ export async function ensureDataRepo(gitDir: string, runner: Runner = run): Prom
   await runner('git', ['init', '--bare', '--quiet', '--initial-branch=main', gitDir]);
 }
 
-async function readExcludes(boxDir: string): Promise<string[]> {
+export async function readExcludes(boxDir: string): Promise<string[]> {
   let text = '';
   try { text = await readFile(join(boxDir, EXCLUDE_FILE), 'utf8'); } catch { /* none */ }
   const own = text.split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('#'));
@@ -144,6 +144,12 @@ async function knownValues(secrets: { abs: string; kind: 'whole' | 'structured' 
     if (buf) for (const v of harvest(buf.toString('utf8'), s.kind)) values.add(v);
   }
   return [...values];
+}
+
+export async function boxSecrets(boxDir: string): Promise<string[]> {
+  const boxReal = await realpath(boxDir).catch(() => null);
+  if (!boxReal) return [];
+  return knownValues((await walk(boxReal, await readExcludes(boxReal))).secrets, boxReal, []);
 }
 
 export async function snapshot(o: { boxDir: string; gitDir: string; known?: readonly string[]; now?: () => Date }): Promise<SnapshotResult> {

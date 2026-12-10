@@ -8,7 +8,7 @@ import { dataSync } from '../data/sync.js';
 import { exists } from '../core/fsutil.js';
 import { projectForPath } from '../host/registry.js';
 import { agentList, agentNew, agentStart, agentStop, attachArgs } from './agents.js';
-import { boxDown, boxState, boxUp, containerName } from './box.js';
+import { boxDown, boxGit, boxState, boxUp, containerName } from './box.js';
 
 export function register(program: Command): void {
   const box = program.command('box')
@@ -33,11 +33,12 @@ export function register(program: Command): void {
       requireMode('host');
       const { json } = globalOpts(cmd);
       const ref = await projectForPath(process.cwd());
+      const data = await exists(projectPaths(ref.projectId).dataGitDir);
+      // The repositories inside the box can be read only while it runs: take their commits before it stops.
+      if (data && (await boxState(ref.projectId))?.running) await dataSync(ref.projectId, { push: false, inBox: boxGit(ref.projectId) }).catch(() => undefined);
       const r = await boxDown(ref.projectId);
       let sync: string | undefined;
-      if (await exists(projectPaths(ref.projectId).dataGitDir)) {
-        sync = await dataSync(ref.projectId).then((s) => `data synced${s.pushed ? ' and pushed' : ''}`, (e: Error) => `data sync failed: ${e.message}`);
-      }
+      if (data) sync = await dataSync(ref.projectId).then((s) => `data synced${s.pushed ? ' and pushed' : ''}`, (e: Error) => `data sync failed: ${e.message}`);
       emit({ ...r, sync }, { json, human: () => `${r.name}: ${r.stopped ? 'stopped' : 'was not running'}${sync ? `; ${sync}` : ''}.` });
     }));
 

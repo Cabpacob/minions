@@ -7,6 +7,7 @@ import { MinionsError } from '../core/errors.js';
 import { run, type Runner } from '../core/exec.js';
 import { sha256 } from '../core/fsutil.js';
 import { packageRoot, projectPaths, shortId } from '../core/paths.js';
+import type { BoxGit } from '../data/repos.js';
 import { seedHome, seedRepo } from './seed.js';
 
 export interface BoxDeps { runner?: Runner; uid?: number; gid?: number; root?: string }
@@ -101,3 +102,6 @@ export async function boxDown(projectId: string, o: BoxDeps = {}) {
   if (cur) await runner('docker', ['rm', '--force', name]);
   return { name, stopped: !!cur };
 }
+
+export const boxGit = (projectId: string, runner: Runner = run): BoxGit =>
+  (dir, args) => runner('docker', ['exec', containerName(projectId), 'git', '-C', dir, ...args], { allowFailure: true });

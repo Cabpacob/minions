@@ -8,10 +8,11 @@ import { atomicWrite, ensureRealDir, readJsonIfExists } from '../core/fsutil.js'
 import { credentialStoreDir, projectPaths } from '../core/paths.js';
 import { createPrivate, dataRepoOf, fullName, parseGithubUrl, requirePrivate, sshUrl, visibility, type GithubRepo, type Visibility } from './github.js';
 import { harvest } from './secret-files.js';
-import { BRANCH, ensureDataRepo, snapshot, type SnapshotResult } from './snapshot.js';
+import { exportRepos, type BoxGit, type ReposResult } from './repos.js';
+import { boxSecrets, BRANCH, ensureDataRepo, readExcludes, snapshot, type SnapshotResult } from './snapshot.js';
 
 export interface DataDeps { runner?: Runner; snapshot?: typeof snapshot; now?: () => Date }
-export interface SyncRecord extends Partial<SnapshotResult> { at: string; pushed?: boolean; error?: { code: string; message: string } }
+export interface SyncRecord extends Partial<SnapshotResult> { at: string; pushed?: boolean; repos?: ReposResult; error?: { code: string; message: string } }
 
 const STATUS = 'minions-sync.json';
 const LOCK = 'minions-sync.lock';
@@ -85,7 +86,8 @@ export async function pushData(gitDir: string, runner: Runner = run): Promise<st
   const repo = parseGithubUrl(url);
   if (!repo) throw new MinionsError('PRECONDITION', 'The data repository has no GitHub remote.', 'Run `minions data init`.');
   await requirePrivate(repo, runner);
-  const r = await git(runner, gitDir, ['push', '--quiet', 'origin', `${BRANCH}:${BRANCH}`], true);
+  // Snapshots only ever move forward; a code ref follows its branch in the box, also through a rewrite.
+  const r = await git(runner, gitDir, ['push', '--quiet', 'origin', `${BRANCH}:${BRANCH}`, '+refs/heads/code/*:refs/heads/code/*', '+refs/tags/code/*:refs/tags/code/*'], true);
   if (r.code !== 0) {
     const rejected = /rejected|non-fast-forward|fetch first/.test(r.stderr);
     throw new MinionsError(rejected ? 'CONFLICT' : 'NETWORK_RETRYABLE', `Pushing to ${fullName(repo)} failed${rejected ? ': it has commits this machine does not' : ''}.`,
@@ -94,7 +96,7 @@ export async function pushData(gitDir: string, runner: Runner = run): Promise<st
   return fullName(repo);
 }
 
-export async function dataSync(projectId: string, o: DataDeps & { push?: boolean } = {}): Promise<SyncRecord & { repository?: string }> {
+export async function dataSync(projectId: string, o: DataDeps & { push?: boolean; inBox?: BoxGit } = {}): Promise<SyncRecord & { repository?: string }> {
   const runner = o.runner ?? run;
   const paths = projectPaths(projectId);
   const at = (o.now ?? (() => new Date()))().toISOString();
@@ -102,7 +104,12 @@ export async function dataSync(projectId: string, o: DataDeps & { push?: boolean
   const unlock = await lock(paths.dir);
   const record: SyncRecord = { at };
   try {
-    const result = await (o.snapshot ?? snapshot)({ boxDir: paths.boxDir, gitDir: paths.dataGitDir, known: await hostSecrets(projectId, runner), ...(o.now ? { now: o.now } : {}) });
+    const known = await hostSecrets(projectId, runner);
+    if (o.inBox) {
+      await ensureDataRepo(paths.dataGitDir, runner);
+      record.repos = await exportRepos({ boxDir: paths.boxDir, gitDir: paths.dataGitDir, excludes: await readExcludes(paths.boxDir), known: [...known, ...await boxSecrets(paths.boxDir)], inBox: o.inBox, runner });
+    }
+    const result = await (o.snapshot ?? snapshot)({ boxDir: paths.boxDir, gitDir: paths.dataGitDir, known, ...(o.now ? { now: o.now } : {}) });
     Object.assign(record, result);
     let repository: string | undefined;
     if (o.push !== false) {

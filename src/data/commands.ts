@@ -1,6 +1,7 @@
 import type { Command } from 'commander';
 import { action, globalOpts, requireMode } from '../core/cli-helpers.js';
 import { emit } from '../core/output.js';
+import { boxGit, boxState } from '../box/box.js';
 import { projectForPath } from '../host/registry.js';
 import { dataRestore } from './restore.js';
 import { dataInit, dataStatus, dataSync } from './sync.js';
@@ -29,11 +30,13 @@ export function register(program: Command): void {
       requireMode('host');
       const { json } = globalOpts(cmd);
       const ref = await projectForPath(process.cwd());
-      const r = await dataSync(ref.projectId, { push: o.push });
+      const running = (await boxState(ref.projectId).catch(() => null))?.running;
+      const r = await dataSync(ref.projectId, { push: o.push, ...(running ? { inBox: boxGit(ref.projectId) } : {}) });
       emit(r, {
         json,
         human: () => `${r.changed ? 'New snapshot' : 'No change since'} ${short(r.commit)}: ${r.files} files, ${r.read} read, ${r.masked} with masked secrets, `
           + `${r.secretFiles} secret files kept as templates, ${r.excluded} excluded paths left out${r.unreadable ? `, ${r.unreadable} unreadable` : ''}.`
+          + (r.repos ? `\nRepositories in the box: ${r.repos.repos}, ${r.repos.updated.length} with new commits saved${r.repos.held.map((h) => `\n  held back: ${h.path}: ${h.reason}`).join('')}` : '')
           + (r.pushed ? `\nPushed to ${r.repository}.` : '\nNot pushed (--no-push).'),
       });
     }));
@@ -47,7 +50,7 @@ export function register(program: Command): void {
       const r = await dataRestore(ref.projectId);
       emit(r, {
         json,
-        human: () => `Restored ${r.files} files of snapshot ${short(r.commit)} to ${r.boxDir}.`
+        human: () => `Restored ${r.files} files of snapshot ${short(r.commit)} to ${r.boxDir}.${r.repos.length ? `\nRepositories rebuilt with their commits: ${r.repos.join(', ')}` : ''}`
           + (r.secrets.length ? `\nEnter these secrets again (the files hold keys without values):\n${r.secrets.map((p) => `  ${p}`).join('\n')}` : ''),
       });
     }));
@@ -65,6 +68,7 @@ export function register(program: Command): void {
           `Repository: ${s.repository ?? 'none (run `minions data init`)'} (${s.visibility})`,
           `Local snapshot: ${short(s.local)}${s.local ? (s.pushed ? ', pushed' : ', not pushed') : ''}`,
           `Last sync: ${s.last ? `${s.last.at}${s.last.error ? ` failed: ${s.last.error.message}` : ''}` : 'never'}`,
+          ...(s.last?.repos?.held ?? []).map((h) => `Held back: ${h.path}: ${h.reason}`),
           `Box: ${s.boxDir}`,
           ...Object.entries(s.last?.leftOut ?? {}).map(([why, l], i) => `${i ? '' : 'Left out of the last snapshot:\n'}  ${why} (${l.count}): ${l.paths.slice(0, 5).join(', ')}${l.count > 5 ? ', …' : ''}`),
         ].join('\n'),

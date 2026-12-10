@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { MinionsError } from '../core/errors.js';
 import { run } from '../core/exec.js';
 import { projectPaths } from '../core/paths.js';
+import { restoreRepos } from './repos.js';
 import { secretKind } from './secret-files.js';
 import { BRANCH, ensureDataRepo } from './snapshot.js';
 import { git, lock, type DataDeps } from './sync.js';
@@ -22,7 +23,14 @@ export async function dataRestore(projectId: string, o: DataDeps = {}) {
     await ensureDataRepo(paths.dataGitDir, runner);
     const rev = async (ref: string) => (await git(runner, paths.dataGitDir, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], true)).stdout.trim() || null;
     if ((await git(runner, paths.dataGitDir, ['remote'], true)).stdout.split('\n').includes('origin')) {
-      await git(runner, paths.dataGitDir, ['fetch', '--quiet', 'origin', `+${BRANCH}:${REMOTE}`], true);
+      await git(runner, paths.dataGitDir, ['fetch', '--quiet', '--no-tags', 'origin', `+${BRANCH}:${REMOTE}`, '+refs/heads/code/*:refs/remotes/origin/code/*', '+refs/tags/code/*:refs/remotes/origin/code-tags/*'], true);
+      // A code ref this machine lacks comes from the remote; one it has is kept.
+      const have = new Set((await git(runner, paths.dataGitDir, ['for-each-ref', '--format=%(refname)', 'refs/heads/code/', 'refs/tags/code/'])).stdout.split('\n'));
+      const missing = (await git(runner, paths.dataGitDir, ['for-each-ref', '--format=%(objectname) %(refname)', 'refs/remotes/origin/code/', 'refs/remotes/origin/code-tags/'])).stdout.split('\n').filter(Boolean)
+        .map((l) => l.split(' ') as [string, string])
+        .map(([sha, ref]) => [sha, ref.replace('refs/remotes/origin/code-tags/', 'refs/tags/code/').replace('refs/remotes/origin/code/', 'refs/heads/code/')] as const)
+        .filter(([, ref]) => !have.has(ref));
+      if (missing.length) await runner('git', ['--git-dir', paths.dataGitDir, 'update-ref', '--stdin'], { input: missing.map(([sha, ref]) => `update ${ref} ${sha}\n`).join('') });
     }
     const [local, remote] = [await rev(BRANCH), await rev(REMOTE)];
     // The remote wins only when this machine has nothing newer of its own.
@@ -41,7 +49,8 @@ export async function dataRestore(projectId: string, o: DataDeps = {}) {
     const secrets = all.filter((p) => secretKind(p));
     // A Claude login file without its tokens only confuses Claude Code: without the file it asks to log in.
     for (const p of secrets.filter((x) => x.endsWith('/.credentials.json'))) await rm(join(paths.boxDir, p), { force: true });
-    return { commit, files: all.length, secrets, boxDir: paths.boxDir };
+    const repos = await restoreRepos(paths.boxDir, paths.dataGitDir, runner);
+    return { commit, files: all.length, secrets, repos, boxDir: paths.boxDir };
   } finally {
     await unlock();
   }

@@ -177,8 +177,12 @@ GitHub and Claude Code, and prints PASS or FAIL per criterion) and negative chec
   the clone at `/workspace/repo` from the owner's checkout, with the owner's git identity. Open: the node pushes
   agent branches to the main repository only when GitHub says it is private; nothing goes to a public one before
   stage 6.
-- **2.5 Unpushed commits** of every repository inside the box go to the data repository as `code/*` branches.
-  *Check:* an unpushed commit and an uncommitted edit survive sync → restore.
+- **2.5 Done: unpushed commits** of every repository inside the box go to the data repository as `code/*`
+  branches, through a bundle that git inside the box writes; a repository whose new commits hold a known secret
+  value is held back, since a commit cannot be masked. A restore rebuilds each repository and takes back from its
+  history the files that the snapshot only masked. *Check:* an unpushed commit and an uncommitted edit survive
+  sync → restore (`test/data/repos.test.ts`, and live in `scripts/check-box.sh`). Not covered: submodules, and
+  secrets that only a pattern would recognise (those pass with the commit).
 - **2.6 The minions team inside, as an option per project.** Trust and bypass prompts answered in advance, a
   cheaper coordinator model by default, the worker token handed over by the node. *Check:* the coordinator makes a
   small change and the commit reaches the host.

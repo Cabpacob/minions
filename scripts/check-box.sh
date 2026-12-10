@@ -91,9 +91,19 @@ check "files in the box survived the new container" "[ \"\$(in_box cat /home/age
 check "the agents are listed as stopped after the new container" "[ \"\$($CLI agent list | grep -c stopped)\" = 2 ]"
 check "agent start brings agent-1 back" "$CLI agent start agent-1 | grep -q 'agent-1: started' && in_box tmux -L agents has-session -t =agent-1"
 
+# Commits made inside the box reach the data repository (kept local here: no GitHub in this check) and come back.
+BRANCH="$(git -C "$REPO" symbolic-ref --short HEAD)"
+DATA="$MINIONS_HOME/projects/$ID/data.git"
+in_box sh -c 'cd /workspace/repo && echo work > from-box.txt && git add . && git commit -q -m "from the box" && echo draft > draft.txt'
+check "data sync saves the box repository's new commit" "$CLI data sync --no-push | grep -q '1 with new commits saved'"
+check "the data repository has it as a code ref" "[ \"\$(git --git-dir $DATA rev-parse refs/heads/code/workspace/repo/$BRANCH)\" = \"\$(in_box git -C /workspace/repo rev-parse HEAD)\" ]"
+
 if [ "$KEEP" = 0 ]; then
   check "box down removes the container" "$CLI box down && ! docker container inspect $NAME"
   check "the box directory stays" "[ -f $BOX/internal/home/a ]"
+  mv "$BOX" "$BOX.old"
+  check "data restore rebuilds the box" "$CLI data restore | grep -q 'Repositories rebuilt with their commits: internal/workspace/repo'"
+  check "the repository is back with the commit and the uncommitted file" "git -C $BOX/internal/workspace/repo log --oneline | grep -q 'from the box' && [ \"\$(cat $BOX/internal/workspace/repo/draft.txt)\" = draft ]"
 fi
 
 exit $FAILED
