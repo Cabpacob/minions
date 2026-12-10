@@ -2,7 +2,7 @@
 import { FitAddon } from '@xterm/addon-fit';
 import { Terminal } from '@xterm/xterm';
 
-interface Agent { name: string; running: boolean; cwd: string }
+interface Agent { name: string; running: boolean; cwd: string; /** The coordinator of the minions team, or the log of its workers. */ team?: boolean }
 interface Project {
   projectId: string; name: string; path: string; box: 'running' | 'stopped' | 'down' | 'none' | 'unreachable';
   lastSync: string | null; syncError: string | null; external: boolean; agents: Agent[]; data: boolean;
@@ -96,7 +96,11 @@ function projectBlock(p: Project): HTMLElement {
   if (p.publish) controls.append(el('button', { disabled: working, title: 'Review what the box has that the public repository does not, and publish what you choose', onclick: () => { void publishDialog(p); } }, 'Publish…'));
   const inside = el('div', { class: 'inside' });
   if (up) {
-    for (const a of p.agents) inside.append(agentRow(p, a.name, a.running, '', () => call('POST', `${at(p)}/agents/${a.name}/stop`), () => call('POST', `${at(p)}/agents/${a.name}/remove`)));
+    for (const a of p.agents) {
+      // The team is stopped through its coordinator, and neither of its two entries is taken off the list here.
+      const stop = a.team && a.name !== 'coordinator' ? null : () => call('POST', `${at(p)}/agents/${a.name}/stop`);
+      inside.append(agentRow(p, a.name, a.running, a.team ? (a.name === 'coordinator' ? 'team' : 'team, log only') : '', stop, a.team ? undefined : () => call('POST', `${at(p)}/agents/${a.name}/remove`)));
+    }
     inside.append(el('button', { class: 'agent new-agent', disabled: working, onclick: () => act(id, async () => { const r = await call<{ name: string }>('POST', `${at(p)}/agents`, {}); openTab(p, r.name); }) }, '+ New agent'));
   } else {
     inside.append(el('p', { class: 'hint' }, p.agents.length ? `${p.agents.length} agent${p.agents.length > 1 ? 's' : ''} wait for the box to start.` : 'Start the box to create agents in it.'));

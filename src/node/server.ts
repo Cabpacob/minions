@@ -5,13 +5,14 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import { mkdir, readdir, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { extname, join } from 'node:path';
 import { agentList, agentNew, agentRemove, agentStart, agentStop } from '../box/agents.js';
-import { boxDown, boxGit, boxState, boxUp } from '../box/box.js';
+import { boxDown, boxUp } from '../box/box.js';
 import { externalRunning, externalStart, externalStop } from '../box/external.js';
+import { saveBox } from '../box/save.js';
 import { MinionsError } from '../core/errors.js';
 import { atomicWrite, exists, readJsonIfExists, sha256 } from '../core/fsutil.js';
 import { hostRoot, packageRoot, projectPaths } from '../core/paths.js';
 import { publish, publishDiff, publishPlan } from '../data/publish.js';
-import { dataStatus, dataSync } from '../data/sync.js';
+import { dataStatus } from '../data/sync.js';
 import { loadRegistry } from '../host/registry.js';
 import { projectAdd, projectList, projectNew, TEMPLATES } from '../project/project.js';
 import { startLan, type Lan } from './lan.js';
@@ -104,7 +105,7 @@ async function api(method: string, path: string[], req: IncomingMessage): Promis
     if (method === 'GET' && name === 'diff') return { text: await publishDiff(id, { base: q.get('base') || null, source: q.get('source') ?? '', path: q.get('path') ?? '' }) };
     if (method === 'GET' && !name) {
       // The review is of the box as it is now, not as of its last save.
-      if ((await boxState(id))?.running) await queued(id, () => dataSync(id, { push: false, repoPath, inBox: boxGit(id) })).catch(() => undefined);
+      await queued(id, () => saveBox(id, repoPath, { push: false })).catch(() => undefined);
       return publishPlan(id, repoPath, q.get('branch') ? { branch: q.get('branch')! } : {});
     }
     if (method === 'POST' && !name) {
@@ -117,7 +118,7 @@ async function api(method: string, path: string[], req: IncomingMessage): Promis
   if (what === 'box' && name === 'up') return queued(id, () => boxUp(id, repoPath));
   if (what === 'box' && name === 'rebuild') return queued(id, () => boxUp(id, repoPath, { rebuild: true }));
   if (what === 'box' && name === 'down') return queued(id, () => boxDown(id));
-  if (what === 'sync') return queued(id, async () => dataSync(id, { repoPath, ...((await boxState(id))?.running ? { inBox: boxGit(id) } : {}) }));
+  if (what === 'sync') return queued(id, () => saveBox(id, repoPath));
   if (what === 'external' && name === 'start') return externalStart(id, repoPath);
   if (what === 'external' && name === 'stop') return externalStop(id);
   if (what === 'agents' && !name) return agentNew(id, String((await body(req)).name ?? '') || undefined);
