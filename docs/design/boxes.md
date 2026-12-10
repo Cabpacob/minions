@@ -43,8 +43,10 @@ the node, the external agent and Docker.
   Docker socket and no SSH keys; it manages its box through a fixed set of `minions` commands.
 - The project's image is `.minions/Dockerfile` in the main repository (`FROM` the minions box image), built by the
   node.
-- The minions team (coordinator, backlog, headless workers) keeps working inside the box. The coordinator and the
-  agents the owner creates are interactive internal agents; headless workers are shown as read-only logs.
+- Internal agents are plain Claude Code sessions in tmux inside the box. The minions team (coordinator, backlog,
+  headless workers) is an option per project, off by default: it pays off for long unattended work on a code
+  project and costs many administrative model calls on a small task. With it on, the coordinator is one more
+  interactive agent and headless workers are shown as read-only logs.
 - **Claude authentication.** Interactive agents (the coordinator, the owner's internal agents, the external agent)
   run on a full `/login`: one per box, kept in the box and never in git. The owner uses Remote Control on them at
   times, and a long-lived token (`claude setup-token`, `CLAUDE_CODE_OAUTH_TOKEN`) cannot do that: it is limited to
@@ -175,8 +177,9 @@ GitHub and Claude Code, and prints PASS or FAIL per criterion) and negative chec
   branches to the main repository only when GitHub says it is private; nothing goes to a public one before stage 6.
 - **2.5 Unpushed commits** of every repository inside the box go to the data repository as `code/*` branches.
   *Check:* an unpushed commit and an uncommitted edit survive sync → restore.
-- **2.6 The minions team inside** (when 0.2 passed). *Check:* the coordinator makes a small change and the commit
-  reaches the host.
+- **2.6 The minions team inside, as an option per project.** Trust and bypass prompts answered in advance, a
+  cheaper coordinator model by default, the worker token handed over by the node. *Check:* the coordinator makes a
+  small change and the commit reaches the host.
 - **2.7 Internal agents:** `minions agent new|list|attach|stop`. *Check:* three agents run at once; each dialog
   continues with `--resume` after a box restart; Remote Control connects from an internal agent.
 - **2.8 External agent:** `minions agent external`. *Check:* a second start attaches to the same session; `git push`
