@@ -15,7 +15,7 @@ export interface SyncRecord extends Partial<SnapshotResult> { at: string; pushed
 
 const STATUS = 'minions-sync.json';
 const LOCK = 'minions-sync.lock';
-const git = (runner: Runner, gitDir: string, args: string[], allowFailure = false) =>
+export const git = (runner: Runner, gitDir: string, args: string[], allowFailure = false) =>
   runner('git', ['--git-dir', gitDir, ...args], { allowFailure, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } });
 
 async function mainRepo(repoPath: string, runner: Runner): Promise<GithubRepo> {
@@ -60,7 +60,7 @@ async function hostSecrets(projectId: string, runner: Runner): Promise<string[]>
   return values;
 }
 
-async function lock(dir: string): Promise<() => Promise<void>> {
+export async function lock(dir: string): Promise<() => Promise<void>> {
   const path = join(dir, LOCK);
   for (let attempt = 0; ; attempt++) {
     try {

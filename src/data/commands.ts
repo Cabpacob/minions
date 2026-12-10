@@ -2,6 +2,7 @@ import type { Command } from 'commander';
 import { action, globalOpts, requireMode } from '../core/cli-helpers.js';
 import { emit } from '../core/output.js';
 import { projectForPath } from '../host/registry.js';
+import { dataRestore } from './restore.js';
 import { dataInit, dataStatus, dataSync } from './sync.js';
 
 const short = (sha: string | null | undefined) => (sha ? sha.slice(0, 7) : 'none');
@@ -34,6 +35,20 @@ export function register(program: Command): void {
         human: () => `${r.changed ? 'New snapshot' : 'No change since'} ${short(r.commit)}: ${r.files} files, ${r.read} read, ${r.masked} with masked secrets, `
           + `${r.secretFiles} secret files kept as templates, ${r.excluded} excluded paths left out${r.unreadable ? `, ${r.unreadable} unreadable` : ''}.`
           + (r.pushed ? `\nPushed to ${r.repository}.` : '\nNot pushed (--no-push).'),
+      });
+    }));
+
+  data.command('restore')
+    .description('Rebuild an empty box from the data repository, fetched from GitHub first; names the secrets to enter again')
+    .action(action(async (_o: unknown, cmd: Command) => {
+      requireMode('host');
+      const { json } = globalOpts(cmd);
+      const ref = await projectForPath(process.cwd());
+      const r = await dataRestore(ref.projectId);
+      emit(r, {
+        json,
+        human: () => `Restored ${r.files} files of snapshot ${short(r.commit)} to ${r.boxDir}.`
+          + (r.secrets.length ? `\nEnter these secrets again (the files hold keys without values):\n${r.secrets.map((p) => `  ${p}`).join('\n')}` : ''),
       });
     }));
 

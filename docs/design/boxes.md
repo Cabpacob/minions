@@ -140,8 +140,10 @@ GitHub and Claude Code, and prints PASS or FAIL per criterion) and negative chec
 - **1.3 Done: report of what is left out.** `data status` lists the paths and the rule for each. The owner still
   has to confirm the default exclusions: `node_modules`, `.venv`, `__pycache__`, `.gradle`, `~/.cache`, `~/.npm`
   and the tool caches of the agents inside the box.
-- **1.4 Restore.** `minions data restore` rebuilds a box from the data repository. *Check:* box A → sync → restore
-  into an empty box B → both trees equal byte for byte, apart from masked spans and excluded paths.
+- **1.4 Done: restore.** `minions data restore` rebuilds an empty box from the data repository, fetching it first,
+  drops the Claude login file and names the secrets to enter again. *Check:* box A → sync → restore into an empty
+  box B → both trees equal byte for byte, apart from masked spans and excluded paths (`test/data/restore.test.ts`,
+  with `.gitattributes`, CRLF, binary, executable and symlink entries).
 - **1.5 Automatic runs.** Every 30 minutes; at the end of an agent session and before the box stops (wired in stage
   2). *Check:* a fake clock in tests; live, a commit reaches GitHub within a minute of stopping the box.
 
