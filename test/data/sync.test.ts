@@ -188,6 +188,19 @@ describe('dataSync', () => {
     await expect(dataSync(ID, { runner, snapshot: (async () => result) as typeof snapshot })).rejects.toMatchObject({ code: 'CONFLICT' });
   });
 
+  it('keeps what the last push learned about the main repository when a later save does not push', async () => {
+    state.visibility = 'public';
+    const snap = (async () => result) as typeof snapshot;
+    // The data repository is asked first and must be private; the main one is public.
+    const answers = ['private', 'public'];
+    const asking: Runner = async (cmd, args, opts) => (cmd === 'gh' && args[0] === 'api' ? ok(`${answers.shift() ?? 'public'}\n`) : runner(cmd, args, opts));
+    const pushed = await dataSync(ID, { runner: asking, snapshot: snap, repoPath: '/repo' });
+    expect(pushed.code).toMatchObject({ pushed: false, note: expect.stringContaining('public') });
+    const quiet = await dataSync(ID, { runner: asking, snapshot: snap, repoPath: '/repo', push: false });
+    expect(quiet.pushed).toBeUndefined();
+    expect(JSON.parse(readFileSync(join(projectPaths(ID).dir, 'minions-sync.json'), 'utf8')).code).toMatchObject({ pushed: false, note: expect.stringContaining('public') });
+  });
+
   it('takes over the lock of a sync that died', async () => {
     writeFileSync(join(projectPaths(ID).dir, 'minions-sync.lock'), '999999999');
     await expect(dataSync(ID, { runner, push: false, snapshot: (async () => result) as typeof snapshot })).resolves.toMatchObject({ changed: true });

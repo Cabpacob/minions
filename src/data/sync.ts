@@ -152,6 +152,9 @@ export async function dataSync(projectId: string, o: DataDeps & { push?: boolean
   await ensureRealDir(paths.dir);
   const unlock = await lock(paths.dir);
   const record: SyncRecord = { at };
+  // A save that does not push says nothing new about the main repository: what the last push found there stays.
+  const before = o.push === false ? await readJsonIfExists<SyncRecord>(join(paths.dir, STATUS)).catch(() => undefined) : undefined;
+  if (before?.code) record.code = before.code;
   try {
     const known = await hostSecrets(projectId, runner);
     if (o.repoPath) await saveExternal(paths.boxDir, o.repoPath).catch(() => 0);
