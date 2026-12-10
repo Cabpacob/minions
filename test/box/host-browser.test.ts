@@ -5,7 +5,7 @@ import { connect, createServer, type AddressInfo, type Server } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { connectPage, EXTENSION, forward, serveRequest, setHostBrowser } from '../../src/box/host-browser.js';
+import { connectPage, EXTENSION, forward, serveRequest, setHostBrowser, type Relay } from '../../src/box/host-browser.js';
 import { projectPaths } from '../../src/core/paths.js';
 
 const ID = '3f2b8c1e-7d4a-4e9b-9c2f-1a2b3c4d5e6f';
@@ -13,11 +13,11 @@ const page = (relay = 'ws://localhost:41234/extension/abc', id = EXTENSION, path
   `chrome-extension://${id}/${path}?mcpRelayUrl=${encodeURIComponent(relay)}&client=${encodeURIComponent('{"name":"claude"}')}&token=tok-123`;
 
 let home: string, slot: string;
-let launched: { profile: string; url: string }[], forwarded: [string, number][];
+let launched: { profile: string; url: string }[], forwarded: [string, Relay][];
 const serve = (profile: string | null = 'Profile 3') => serveRequest(ID, {
   runner: async () => ({ code: 0, stdout: 'DISPLAY=:7\n', stderr: '' }),
   profile: async () => profile,
-  forward: async (id, port) => { forwarded.push([id, port]); return 50001; },
+  forward: async (id, relay) => { forwarded.push([id, relay]); return 50001; },
   launch: (p, url, env) => { launched.push({ profile: p, url }); expect(env.DISPLAY).toBe(':7'); },
   log: () => undefined,
 });
@@ -35,9 +35,9 @@ afterEach(() => { delete process.env.MINIONS_HOME; rmSync(home, { recursive: tru
 
 describe('connectPage', () => {
   it('takes the connect page of the Playwright extension with a relay on this machine', () => {
-    expect(connectPage(page())?.relayPort).toBe(41234);
-    expect(connectPage(`${page('ws://127.0.0.1:9/x')}\n`)?.relayPort).toBe(9);
-    expect(connectPage(page('ws://[::1]:9/x'))?.relayPort).toBe(9);
+    expect(connectPage(page())?.relay).toEqual({ host: 'localhost', port: 41234 });
+    expect(connectPage(`${page('ws://127.0.0.1:9/x')}\n`)?.relay).toEqual({ host: '127.0.0.1', port: 9 });
+    expect(connectPage(page('ws://[::1]:9/x'))?.relay).toEqual({ host: '::1', port: 9 });
   });
 
   it('refuses every other page', () => {
@@ -53,6 +53,7 @@ describe('connectPage', () => {
     expect(moved.searchParams.get('mcpRelayUrl')).toBe('ws://localhost:50001/extension/abc');
     expect(moved.searchParams.get('token')).toBe('tok-123');
     expect(moved.searchParams.get('client')).toBe('{"name":"claude"}');
+    expect(new URL(connectPage(page('ws://[::1]:9/extension/abc'), 50001)!.url).searchParams.get('mcpRelayUrl')).toBe('ws://[::1]:50001/extension/abc');
   });
 });
 
@@ -61,7 +62,7 @@ describe('serveRequest', () => {
     await setHostBrowser(ID, true);
     writeFileSync(slot, `${page()}\n`);
     expect(await serve()).toBe(true);
-    expect(forwarded).toEqual([[ID, 41234]]);
+    expect(forwarded).toEqual([[ID, { host: 'localhost', port: 41234 }]]);
     expect(launched).toHaveLength(1);
     expect(launched[0]!.profile).toBe('Profile 3');
     expect(new URL(launched[0]!.url).searchParams.get('mcpRelayUrl')).toBe('ws://localhost:50001/extension/abc');
@@ -108,13 +109,13 @@ describe('forward', () => {
     await new Promise<void>((resolve) => echo.listen(0, '127.0.0.1', resolve));
     const target = (echo.address() as AddressInfo).port;
     // Stands in for `docker exec -i <box> node -e ...`: a process whose stdin and stdout are the connection.
-    const pipe = (port: number) => {
-      const s = connect(port, '127.0.0.1');
+    const pipe = (relay: Relay) => {
+      const s = connect(relay.port, relay.host);
       const child = new EventEmitter() as ChildProcess;
       Object.assign(child, { stdin: s, stdout: s, kill: () => s.destroy() });
       return child;
     };
-    const local = await forward(target, pipe);
+    const local = await forward({ host: '127.0.0.1', port: target }, pipe);
     expect(local).not.toBe(target);
     const answer = await new Promise<string>((resolve) => {
       const c = connect(local, '127.0.0.1', () => c.write('hello'));

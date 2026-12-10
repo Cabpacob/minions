@@ -18,12 +18,12 @@ export const EXTENSION = 'mmlmfjhmonkocbjadbfplnigmagldckm';
 const SLOT = join('internal', 'tmp', 'minions-host-browser.url');
 const MAX_AGE_MS = 10_000;
 const LISTEN_MS = 60_000;
-const PIPE = "const s=require('net').connect(+process.argv[1],'localhost');process.stdin.pipe(s);s.pipe(process.stdout);s.on('error',()=>process.exit(1));s.on('close',()=>process.exit(0))";
+const PIPE = "const s=require('net').connect(+process.argv[2],process.argv[1]);process.stdin.pipe(s);s.pipe(process.stdout);s.on('error',()=>process.exit(1));s.on('close',()=>process.exit(0))";
 
 export interface BrowserDeps {
   runner?: Runner;
   profile?: () => Promise<string | null>;
-  forward?: (projectId: string, port: number) => Promise<number>;
+  forward?: (projectId: string, relay: Relay) => Promise<number>;
   launch?: (profile: string, url: string, env: NodeJS.ProcessEnv) => void;
   log?: (line: string) => void;
 }
@@ -35,38 +35,40 @@ export async function setHostBrowser(projectId: string, on: boolean): Promise<vo
   else await rm(marker(projectId), { force: true });
 }
 
-/** The connect page with its relay moved to `port`, or null when the text is not that page with a relay on this machine. */
-export function connectPage(text: string, port?: number): { url: string; relayPort: number } | null {
+export interface Relay { host: string; port: number }
+
+/** The connect page with its relay moved to `port`, or null when the text is not that page with a relay on loopback. */
+export function connectPage(text: string, port?: number): { url: string; relay: Relay } | null {
   let url: URL, relay: URL;
   try { url = new URL(text.trim()); relay = new URL(url.searchParams.get('mcpRelayUrl') ?? ''); } catch { return null; }
   if (url.protocol !== 'chrome-extension:' || url.host !== EXTENSION || url.pathname !== '/connect.html') return null;
   if (relay.protocol !== 'ws:' || !['localhost', '127.0.0.1', '[::1]'].includes(relay.hostname) || !/^\d+$/.test(relay.port)) return null;
-  const relayPort = Number(relay.port);
+  const found = { host: relay.hostname.replace(/^\[|\]$/g, ''), port: Number(relay.port) };
   if (port !== undefined) {
     relay.port = String(port);
     url.searchParams.set('mcpRelayUrl', relay.toString());
   }
-  return { url: url.toString(), relayPort };
+  return { url: url.toString(), relay: found };
 }
 
-/** A free local port that, for a minute, carries connections to `port` inside the box. */
-export function forward(port: number, pipe: (port: number) => ChildProcess): Promise<number> {
+/** A free port on the relay's loopback address here that, for a minute, carries connections to the relay inside the box. */
+export function forward(relay: Relay, pipe: (relay: Relay) => ChildProcess): Promise<number> {
   return new Promise((resolve, reject) => {
     const server = createServer((socket) => {
-      const child = pipe(port);
+      const child = pipe(relay);
       socket.pipe(child.stdin!).on('error', () => undefined);
       child.stdout!.pipe(socket);
       socket.on('error', () => undefined).on('close', () => child.kill());
       child.on('error', () => socket.destroy()).on('exit', () => socket.destroy());
     });
     server.once('error', reject);
-    server.listen(0, '127.0.0.1', () => resolve((server.address() as AddressInfo).port));
+    server.listen(0, relay.host === '::1' ? '::1' : '127.0.0.1', () => resolve((server.address() as AddressInfo).port));
     setTimeout(() => server.close(), LISTEN_MS).unref();
   });
 }
 
-const boxPipe = (projectId: string) => (port: number) =>
-  spawn('docker', ['exec', '-i', containerName(projectId), 'node', '-e', PIPE, String(port)], { stdio: ['pipe', 'pipe', 'ignore'] });
+const boxPipe = (projectId: string) => (relay: Relay) =>
+  spawn('docker', ['exec', '-i', containerName(projectId), 'node', '-e', PIPE, relay.host, String(relay.port)], { stdio: ['pipe', 'pipe', 'ignore'] });
 
 async function chromeProfile(): Promise<string | null> {
   const root = join(homedir(), '.config', 'google-chrome');
@@ -113,7 +115,7 @@ export async function serveRequest(projectId: string, o: BrowserDeps = {}): Prom
   if (!page) { log('a box asked for a page that is not the connect page of the Playwright extension; ignored.'); return false; }
   const profile = await (o.profile ?? chromeProfile)();
   if (!profile) { log('no Chrome profile here has the Playwright extension installed.'); return false; }
-  const local = await (o.forward ?? ((id, port) => forward(port, boxPipe(id))))(projectId, page.relayPort);
+  const local = await (o.forward ?? ((id, relay) => forward(relay, boxPipe(id))))(projectId, page.relay);
   (o.launch ?? launchChrome)(profile, connectPage(text, local)!.url, await desktopEnv(o.runner ?? run));
   return true;
 }
