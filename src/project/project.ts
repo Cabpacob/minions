@@ -57,6 +57,7 @@ export async function projectNew(o: NewOptions) {
   const template = o.template ?? 'base';
   const dir = join(o.parent, o.name);
   if (!NAME.test(o.name)) throw new MinionsError('PRECONDITION', `'${o.name}' is not a usable project name.`, 'Use letters, digits, dots, dashes and underscores.');
+  if (o.owner !== undefined && !/^[A-Za-z0-9][A-Za-z0-9-]{0,38}$/.test(o.owner)) throw new MinionsError('PRECONDITION', `'${o.owner}' is not a GitHub account or organization.`);
   if (!(TEMPLATES as readonly string[]).includes(template)) throw new MinionsError('PRECONDITION', `There is no template '${template}'.`, `Pick one of: ${TEMPLATES.join(', ')}.`);
   if (existsSync(dir)) throw new MinionsError('CONFLICT', `${dir} exists already.`, 'Pick another name, or add the existing folder with `minions project add`.');
   for (const key of ['user.name', 'user.email']) {

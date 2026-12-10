@@ -66,6 +66,12 @@ describe('projectNew', () => {
     await expect(projectNew({ name: 'bad name', parent, start: false, runner })).rejects.toMatchObject({ code: 'PRECONDITION' });
   });
 
+  it('takes only an account or organization as the owner', async () => {
+    for (const owner of ['--help', '-x', 'a/b', 'a b', '']) {
+      await expect(projectNew({ name: 'app', parent, owner, start: false, runner }), owner).rejects.toMatchObject({ code: 'PRECONDITION' });
+    }
+  });
+
   it('makes a public repository only with an approval of its first files', async () => {
     await expect(projectNew({ name: 'open', parent, public: true, start: false, runner })).rejects.toMatchObject({ code: 'POLICY_DENIED' });
     expect(created()).toEqual([]);
