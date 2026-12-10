@@ -214,19 +214,24 @@ GitHub and Claude Code, and prints PASS or FAIL per criterion) and negative chec
 
 ### Stage 3. Project tools
 
-- **3.1 `minions project new <name>`:** asks the owner, the visibility of the main repository (private by default)
-  and the environment template; creates the folder and its first commit, the main repository, the private
-  `<name>-data`, the box and the image, starts the container and syncs once. `--dry-run` shows every action. For a
-  public project it lists the files and waits for a confirmation before the first push.
-- **3.2 `minions project add <path|GitHub URL>`:** an existing project; when `<name>-data` exists it offers a restore.
-- **3.3 `minions project list|status|remove`;** `remove` never touches GitHub.
-- **3.4 Environment templates:** `base`, `node`, `python`, or the owner's own Dockerfile.
-- **3.5 `minions doctor`:** Docker, tmux, `gh` and its scopes, SSH to GitHub, disk space; per project the image, the
-  container, the data repository's visibility, the age of the last sync and the Claude login.
+Done, as `minions project new|add|list|status|remove|doctor` with the templates `base`, `node` and `python`:
 
-*Check:* every branch of the wizard with a fake GitHub (a taken name refuses before anything is created; a public
-data repository refuses; a failure half way says what is done and how to continue); live, a script creates a
-temporary project, goes as far as the first sync and cleans up.
+- **3.1 `new <name>`** asks the box image template, the visibility of the main repository (private by default) and
+  the owner; checks that both names are free before it creates anything; creates the folder and its first commit,
+  the main repository, the private `<name>-data`, the box and the image, and syncs once. `--dry-run` shows the plan.
+  A public project lists its first files and waits for an approval. A failure half way says what is done and how
+  to finish.
+- **3.2 `add <path|URL|owner/name>`** adds an existing project; on a machine without a box it restores the one the
+  data repository holds, and otherwise continues that repository's snapshots.
+- **3.3 `list`, `status`, `remove`;** `remove` never touches GitHub.
+- **3.5 `doctor`:** Docker, tmux, the sandbox tools, `gh` and its scopes, SSH to GitHub; per project the box, the
+  data repository's visibility, the age of the last sync and the Claude login.
+
+*Check:* `test/boxes/project.test.ts` with a stand-in for GitHub (a taken name refuses before anything is created, a
+public project needs the approval, a failure half way names what is done) and `scripts/check-project.sh` live.
+*Result (2026-12-10):* live on GitHub and Docker, `project new` created a private project with its box and first
+sync, a commit made in the box reached the private main repository on `box down`, and `project add` under a second
+data root cloned the project and restored the box with an agent's file and the repository with that commit.
 
 ### Stage 4. Node and the local web UI
 

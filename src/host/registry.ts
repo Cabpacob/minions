@@ -148,7 +148,7 @@ export async function projectForPath(cwd: string): Promise<ProjectRef> {
   const commonDir = await gitCommonDir(cwd);
   const found = findByCommonDir(await loadRegistry(), commonDir);
   if (!found) {
-    throw new MinionsError('NOT_FOUND', `No minions project is registered for ${commonDir}.`, 'Run `minions init` in this repository first.');
+    throw new MinionsError('NOT_FOUND', `No minions project is registered for ${commonDir}.`, 'Run `minions project add .` in this repository first (or `minions init` for the host runtime).');
   }
   return { projectId: found[0], entry: found[1], repoPath: await repoRoot(cwd).catch(() => found[1].repoPath) };
 }

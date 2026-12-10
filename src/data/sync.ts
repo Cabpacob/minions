@@ -45,6 +45,13 @@ export async function dataInit(projectId: string, repoPath: string, o: DataDeps 
     await ensureDataRepo(paths.dataGitDir, runner);
     const has = (await git(runner, paths.dataGitDir, ['remote'], true)).stdout.split('\n').includes('origin');
     await git(runner, paths.dataGitDir, has ? ['remote', 'set-url', 'origin', sshUrl(data)] : ['remote', 'add', 'origin', sshUrl(data)]);
+    if (was === 'private') {
+      // A machine that joins a project continues the snapshots the repository already has.
+      await git(runner, paths.dataGitDir, ['fetch', '--quiet', '--no-tags', 'origin', `+${BRANCH}:refs/remotes/origin/main`], true);
+      const rev = async (ref: string) => (await git(runner, paths.dataGitDir, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`], true)).stdout.trim();
+      const remote = await rev('refs/remotes/origin/main');
+      if (remote && !(await rev(BRANCH))) await git(runner, paths.dataGitDir, ['update-ref', BRANCH, remote]);
+    }
   }
   return { repository: fullName(data), created: was === 'missing', dryRun: !!o.dryRun, gitDir: paths.dataGitDir, boxDir: paths.boxDir };
 }
