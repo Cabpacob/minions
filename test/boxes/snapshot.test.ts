@@ -26,6 +26,8 @@ beforeEach(() => {
   put('internal/workspace/app/src/main.ts', 'export {};\n');
   put('internal/workspace/app/.git/config', '[core]\n');
   put('internal/workspace/app/node_modules/x/index.js', 'x');
+  put('internal/home/.claude/skills/synced/acct/pdf/SKILL.md', 'downloaded again');
+  put('internal/home/.claude/skills/mine/SKILL.md', 'written here');
   put('internal/workspace/app/.gitignore', '*\n');
   put('internal/workspace/app/.env', `API_TOKEN=${TOKEN}\n`);
   put('external/claude/history.jsonl', '{}\n');
@@ -41,6 +43,7 @@ describe('snapshot', () => {
       'internal/home/.claude/.credentials.json',
       'internal/home/.claude/projects/-workspace/memory/MEMORY.md',
       'internal/home/.claude/projects/-workspace/s1.jsonl',
+      'internal/home/.claude/skills/mine/SKILL.md',
       'internal/workspace/app/.env',
       'internal/workspace/app/.gitignore',
       'internal/workspace/app/src/main.ts',
@@ -48,6 +51,7 @@ describe('snapshot', () => {
     expect(r.secretFiles).toBe(2);
     expect(r.leftOut).toEqual({
       '**/node_modules/**': { count: 1, paths: ['internal/workspace/app/node_modules/'] },
+      'internal/home/.claude/skills/synced/**': { count: 1, paths: ['internal/home/.claude/skills/synced/'] },
       'nested .git': { count: 1, paths: ['internal/workspace/app/.git'] },
     });
   });

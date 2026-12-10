@@ -19,7 +19,9 @@ import { harvest, secretKind, template } from './secret-files.js';
 export const MAX_FILE_BYTES = 95 * 1024 * 1024;
 export const EXCLUDE_FILE = 'data-exclude';
 export const DEFAULT_EXCLUDES = ['**/node_modules/**', '**/.venv/**', '**/__pycache__/**', '**/.gradle/**',
-  'internal/home/.cache/**', 'internal/home/.npm/**', '**/.local/share/minions/projects/*/host/state/cache/**'];
+  'internal/home/.cache/**', 'internal/home/.npm/**', '**/.local/share/minions/projects/*/host/state/cache/**',
+  // What Claude Code downloads again by itself: its catalogs, and the skills of the owner's account.
+  'internal/home/.claude/cache/**', 'internal/home/.claude/skills/synced/**', 'internal/home/.claude/plugins/marketplaces/**'];
 export const BRANCH = 'refs/heads/main';
 const PENDING = 'refs/minions/pending';
 const CACHE = 'minions-snapshot.json';
