@@ -52,7 +52,7 @@ the repository).
 | Add project: a folder, or `owner/name`. | The project appears with its box. | `check-node.sh` (API); the dialog **by hand**. |
 | Add a project of another machine. | As in section 1. | `check-lan.sh`; `check-ui.sh`. |
 | Click `external` of a project. | It starts when it is not running, and its terminal opens. | In headless Chromium on a real project. |
-| Click "+ New agent". | A new agent in the box; its terminal opens. | `check-ui.sh`: 14 of 14; `check-node.sh` (API). |
+| Click "+ New agent". | A new agent in the box; its terminal opens. | `check-ui.sh`: 15 of 15; `check-node.sh` (API). |
 | Type in a terminal; Shift+Enter; paste; close the tab and open it again. | It is the agent's own terminal: what you type arrives, Shift+Enter is a new line, the agent keeps running without the tab. | In headless Chromium; `check-node.sh` (the terminal over WebSocket). |
 
 ## 6. Tools that create a project

@@ -36,6 +36,18 @@ await check('closing the tab leaves the agent running', async () => {
   return (await desk.locator('#tabs .tab').count()) === 0 && (await desk.locator('.box .row', { hasText: 'agent-1' }).locator('.lamp.on').count()) === 1;
 });
 
+await check('a stopped agent can be taken off the list, and its tab goes with it', async () => {
+  desk.on('dialog', (d) => d.accept());
+  const listed = () => desk.locator('.box .agent .name').allInnerTexts();
+  await desk.getByText('+ New agent').click();
+  await desk.waitForSelector('#tabs .tab.active', { timeout: 60000 });
+  const row = desk.locator('.box .row', { hasText: 'agent-2' });
+  await row.getByText('stop').click({ timeout: 20000 });
+  await row.getByText('remove').click({ timeout: 20000 });
+  await desk.waitForFunction(() => ![...document.querySelectorAll('.box .agent .name')].some((n) => n.textContent === 'agent-2'), null, { timeout: 20000 });
+  return (await desk.locator('#tabs .tab').count()) === 0 && (await listed()).includes('agent-1');
+});
+
 // Two machines: the laptop asks, the desk takes the code.
 await laptop.goto(LAPTOP_URL);
 await laptop.waitForSelector('#machines');
