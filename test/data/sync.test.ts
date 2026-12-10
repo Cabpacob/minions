@@ -15,8 +15,10 @@ let home: string;
 let calls: string[][];
 let state: { visibility: string; origin: string; remotes: string; push: RunResult; ghToken: string; codeRefs: boolean; localMain: boolean; remoteMain: boolean };
 
-const runner: Runner = async (cmd, args) => {
+let unlimited: string[];
+const runner: Runner = async (cmd, args, opts) => {
   calls.push([cmd, ...args]);
+  if (!opts?.timeoutMs) unlimited.push([cmd, ...args].join(' '));
   const a = args.join(' ');
   if (cmd === 'gh' && args[0] === 'api') {
     return state.visibility === 'missing' ? { code: 1, stdout: '', stderr: 'gh: Not Found (HTTP 404)' }
@@ -42,6 +44,7 @@ beforeEach(() => {
   process.env.MINIONS_HOME = home;
   mkdirSync(projectPaths(ID).dir, { recursive: true });
   calls = [];
+  unlimited = [];
   state = { visibility: 'private', origin: 'git@github.com:ada/app.git', remotes: 'origin\n', push: ok(), ghToken: 'gho_hostTokenValue123', codeRefs: true, localMain: true, remoteMain: true };
 });
 afterEach(() => { delete process.env.MINIONS_HOME; rmSync(home, { recursive: true, force: true }); });
@@ -168,6 +171,8 @@ describe('dataSync', () => {
     expect([...known].sort()).toEqual(['gho_hostTokenValue123', 'provisioned-secret-1', 'stored-token-value-2']);
     expect(r).toMatchObject({ ...result, pushed: true, repository: 'ada/app-data' });
     expect(calls.some((c) => c.includes('gc') && c.includes('--auto'))).toBe(true);
+    // Nothing that talks to the network or to git may wait for ever.
+    expect(unlimited).toEqual([]);
     expect(JSON.parse(readFileSync(join(paths.dir, 'minions-sync.json'), 'utf8'))).toMatchObject({ commit: 'abc1234', pushed: true });
   });
 

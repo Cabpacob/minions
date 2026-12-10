@@ -104,4 +104,4 @@ export async function boxDown(projectId: string, o: BoxDeps = {}) {
 }
 
 export const boxGit = (projectId: string, runner: Runner = run): BoxGit =>
-  (dir, args) => runner('docker', ['exec', containerName(projectId), 'git', '-C', dir, ...args], { allowFailure: true });
+  (dir, args) => runner('docker', ['exec', containerName(projectId), 'git', '-C', dir, ...args], { allowFailure: true, timeoutMs: 10 * 60_000 });

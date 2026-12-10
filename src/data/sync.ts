@@ -21,8 +21,10 @@ export const PROJECT_CODE = 'code/workspace/repo';
 
 const STATUS = 'minions-sync.json';
 const LOCK = 'minions-sync.lock';
+// A push or a fetch that the network drops must end: a sync that never returns would stop every later one.
+const GIT_TIMEOUT_MS = 30 * 60_000;
 export const git = (runner: Runner, gitDir: string, args: string[], allowFailure = false) =>
-  runner('git', ['--git-dir', gitDir, ...args], { allowFailure, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } });
+  runner('git', ['--git-dir', gitDir, ...args], { allowFailure, timeoutMs: GIT_TIMEOUT_MS, env: { ...process.env, GIT_TERMINAL_PROMPT: '0' } });
 
 async function mainRepo(repoPath: string, runner: Runner): Promise<GithubRepo> {
   const url = (await runner('git', ['-C', repoPath, 'remote', 'get-url', 'origin'], { allowFailure: true })).stdout.trim();
