@@ -20,7 +20,7 @@ fail() { echo "FAIL  $1"; FAILED=1; }
 check() { if eval "$2" >/dev/null 2>&1; then pass "$1"; else fail "$1"; fi; }
 cleanup() {
   [ -n "${NODE_PID:-}" ] && kill "$NODE_PID" 2>/dev/null
-  docker rm -f "$NAME" >/dev/null 2>&1
+  docker rm -f "$NAME" "${NAME2:-none}" >/dev/null 2>&1
   rm -rf "$TMP"
 }
 trap cleanup EXIT
@@ -30,10 +30,15 @@ mkdir -p "$REPO" "$MINIONS_HOME"
 git -C "$REPO" init -q
 echo "# check" > "$REPO/README.md"
 git -C "$REPO" add README.md && git -C "$REPO" -c user.name=check -c user.email=check@example.invalid commit -q -m "first commit"
+ID2="$(node -e 'console.log(crypto.randomUUID())')"
+NAME2="minions-box-${ID2:0:8}"
+REPO2="$TMP/second"
+git init -q "$REPO2" && git -C "$REPO2" -c user.name=check -c user.email=check@example.invalid commit -q --allow-empty -m "first commit"
 node -e '
-  const [home, id, repo] = process.argv.slice(1);
-  require("fs").writeFileSync(home + "/registry.json", JSON.stringify({ version: 1, projects: { [id]: { gitCommonDir: repo + "/.git", repoPath: repo, visibility: "private" } } }));
-' "$MINIONS_HOME" "$ID" "$(cd "$REPO" && pwd -P)"
+  const [home, id, repo, id2, repo2] = process.argv.slice(1);
+  const entry = (r) => ({ gitCommonDir: r + "/.git", repoPath: r, visibility: "private" });
+  require("fs").writeFileSync(home + "/registry.json", JSON.stringify({ version: 1, projects: { [id]: entry(repo), [id2]: entry(repo2) } }));
+' "$MINIONS_HOME" "$ID" "$(cd "$REPO" && pwd -P)" "$ID2" "$(cd "$REPO2" && pwd -P)"
 cd "$REPO"
 
 $CLI node start --port "$PORT" > "$TMP/node.log" 2>&1 &
@@ -75,6 +80,8 @@ JS
 check "a terminal over WebSocket shows the agent's screen" "term \"$COOKIE\" \"$BASE\""
 check "a terminal is refused without the session" "! term '' \"$BASE\""
 check "a terminal is refused from another origin" "! term \"$COOKIE\" http://evil.example"
+check "a second project of the node gets a box of its own" "post projects/$ID2/box/up | grep -q '\"started\":true' && docker container inspect $NAME2 && docker container inspect $NAME"
+check "the list shows both projects" "[ \$(curl -s -H \"Cookie: $COOKIE\" $BASE/api/projects | grep -o '\"box\":\"running\"' | wc -l) = 2 ]"
 check "the API stops the box" "post projects/$ID/box/down | grep -q '\"stopped\":true' && ! docker container inspect $NAME"
 
 exit $FAILED
