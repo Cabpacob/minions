@@ -3,22 +3,21 @@
 // than every 5 minutes.
 import { rm } from 'node:fs/promises';
 import { join } from 'node:path';
-import { boxGit, boxState } from '../box/box.js';
+import { saveBox } from '../box/save.js';
 import { exists, readJsonIfExists } from '../core/fsutil.js';
 import { projectPaths } from '../core/paths.js';
-import { dataSync, type SyncRecord } from '../data/sync.js';
+import type { SyncRecord } from '../data/sync.js';
 import { loadRegistry } from '../host/registry.js';
 
 export const SYNC_EVERY_MS = 30 * 60_000;
 export const SYNC_AFTER_REQUEST_MS = 5 * 60_000;
 const REQUEST = join('internal', 'tmp', 'minions-sync-request');
 
-export interface LoopDeps { sync?: typeof dataSync; running?: (projectId: string) => Promise<boolean>; now?: () => number }
+export interface LoopDeps { save?: (projectId: string, repoPath: string) => Promise<unknown>; now?: () => number }
 
 export async function syncDue(o: LoopDeps = {}): Promise<string[]> {
   const now = (o.now ?? Date.now)();
-  const sync = o.sync ?? dataSync;
-  const running = o.running ?? (async (id: string) => !!(await boxState(id).catch(() => null))?.running);
+  const save = o.save ?? saveBox;
   const done: string[] = [];
   for (const [projectId, entry] of Object.entries((await loadRegistry()).projects)) {
     const paths = projectPaths(projectId);
@@ -30,7 +29,7 @@ export async function syncDue(o: LoopDeps = {}): Promise<string[]> {
     if (age < SYNC_AFTER_REQUEST_MS || (age < SYNC_EVERY_MS && !asked)) continue;
     await rm(request, { force: true });
     // A failure is written to the project's sync record, where `data status` and the UI show it.
-    await sync(projectId, { repoPath: entry.repoPath, ...((await running(projectId)) ? { inBox: boxGit(projectId) } : {}) }).catch(() => undefined);
+    await save(projectId, entry.repoPath).catch(() => undefined);
     done.push(projectId);
   }
   return done;

@@ -5,8 +5,9 @@ import { join } from 'node:path';
 import { MinionsError } from '../core/errors.js';
 import { run, type Runner } from '../core/exec.js';
 import { projectPaths } from '../core/paths.js';
-import { dataSync, PROJECT_CODE } from '../data/sync.js';
+import { PROJECT_CODE } from '../data/sync.js';
 import { boxGit, boxState, containerName } from './box.js';
+import { saveBox } from './save.js';
 import { REPO_DIR } from './seed.js';
 
 const BUNDLE = 'minions-push.bundle';
@@ -14,7 +15,7 @@ const BUNDLE = 'minions-push.bundle';
 export async function boxPull(projectId: string, repoPath: string, o: { runner?: Runner } = {}) {
   const runner = o.runner ?? run;
   // The box's newest commits first, when it runs; otherwise what the last sync saved.
-  if ((await boxState(projectId, runner))?.running) await dataSync(projectId, { push: false, inBox: boxGit(projectId, runner), runner });
+  if ((await boxState(projectId, runner))?.running) await saveBox(projectId, repoPath, { push: false, runner });
   const git = (args: string[]) => runner('git', ['-C', repoPath, ...args], { allowFailure: true });
   await git(['fetch', '--quiet', '--no-tags', projectPaths(projectId).dataGitDir, `+refs/heads/${PROJECT_CODE}/*:refs/remotes/box/*`]);
   return { branches: (await git(['for-each-ref', '--format=%(refname:short)', 'refs/remotes/box/'])).stdout.split('\n').filter(Boolean) };

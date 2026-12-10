@@ -1,13 +1,13 @@
 import type { Command } from 'commander';
 import { action, globalOpts, requireMode } from '../core/cli-helpers.js';
 import { emit } from '../core/output.js';
-import { boxGit, boxState } from '../box/box.js';
+import { saveBox } from '../box/save.js';
 import { projectForPath } from '../host/registry.js';
 import { MinionsError } from '../core/errors.js';
 import { dataRestore } from './restore.js';
 import { stagedSecrets } from './staged.js';
 import { maskOutputHook } from './tool-output.js';
-import { dataInit, dataStatus, dataSync } from './sync.js';
+import { dataInit, dataStatus } from './sync.js';
 
 const short = (sha: string | null | undefined) => (sha ? sha.slice(0, 7) : 'none');
 
@@ -33,8 +33,7 @@ export function register(program: Command): void {
       requireMode('host');
       const { json } = globalOpts(cmd);
       const ref = await projectForPath(process.cwd());
-      const running = (await boxState(ref.projectId).catch(() => null))?.running;
-      const r = await dataSync(ref.projectId, { push: o.push, repoPath: ref.repoPath, ...(running ? { inBox: boxGit(ref.projectId) } : {}) });
+      const r = await saveBox(ref.projectId, ref.repoPath, { push: o.push });
       emit(r, {
         json,
         human: () => `${r.changed ? 'New snapshot' : 'No change since'} ${short(r.commit)}: ${r.files} files, ${r.read} read, ${r.masked} with masked secrets, `

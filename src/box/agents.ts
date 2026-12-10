@@ -9,6 +9,7 @@ import { atomicWrite, readJsonIfExists } from '../core/fsutil.js';
 import { projectPaths } from '../core/paths.js';
 import { boxState, containerName } from './box.js';
 import { REPO_DIR } from './seed.js';
+import { COORDINATOR, teamOn, teamRunning, teamStart, teamStop, WORKERS } from './team.js';
 
 interface Agent { session: string; cwd: string; created: string }
 interface Registry { agents: Record<string, Agent> }
@@ -18,6 +19,8 @@ const SOCKET = 'agents';
 // The MCP servers of the box's agents: empty in the box image, replaced by a project's image.
 export const MCP_CONFIG = '/etc/minions/mcp.json';
 const NAME = /^[a-z0-9][a-z0-9-]{0,30}$/;
+// The team's coordinator and the log of its workers stand in the list like agents; they are not made or removed here.
+const ofTeam = (name: string) => name === COORDINATOR || name === WORKERS;
 const registryPath = (projectId: string) => join(projectPaths(projectId).boxDir, 'agents.json');
 const load = async (projectId: string): Promise<Registry> => (await readJsonIfExists<Registry>(registryPath(projectId))) ?? { agents: {} };
 const tmux = (projectId: string, args: string[]) => ['exec', containerName(projectId), 'tmux', '-L', SOCKET, ...args];
@@ -39,6 +42,7 @@ async function running(projectId: string, runner: Runner): Promise<Set<string>> 
 
 export async function agentStart(projectId: string, name: string, o: AgentDeps = {}) {
   const runner = o.runner ?? run;
+  if (ofTeam(name)) return { ...(await teamStart(projectId, { runner })), name, resumed: false };
   const agent = (await load(projectId)).agents[name];
   if (!agent) throw new MinionsError('NOT_FOUND', `No agent named ${name}.`, 'See `minions agent list`, or create one with `minions agent new`.');
   await requireBox(projectId, runner);
@@ -55,6 +59,7 @@ export async function agentNew(projectId: string, name: string | undefined, o: A
   let chosen = name;
   for (let n = 1; !chosen; n++) if (!reg.agents[`agent-${n}`]) chosen = `agent-${n}`;
   if (chosen === 'external') throw new MinionsError('PRECONDITION', 'The name external belongs to the external agent.', 'Start that one with `minions agent external`.');
+  if (ofTeam(chosen)) throw new MinionsError('PRECONDITION', `The name ${chosen} belongs to the minions team.`, 'Turn the team on with `minions box team on`.');
   if (!NAME.test(chosen)) throw new MinionsError('PRECONDITION', `'${chosen}' is not a usable agent name.`, 'Use lowercase letters, digits and dashes, at most 31 characters.');
   if (reg.agents[chosen]) throw new MinionsError('CONFLICT', `An agent named ${chosen} exists already.`, 'Pick another name, or attach to it with `minions agent attach`.');
   await requireBox(projectId, runner);
@@ -66,12 +71,18 @@ export async function agentNew(projectId: string, name: string | undefined, o: A
 
 export async function agentList(projectId: string, o: AgentDeps = {}) {
   const runner = o.runner ?? run;
-  const up = (await boxState(projectId, runner))?.running ? await running(projectId, runner) : new Set<string>();
-  return Object.entries((await load(projectId)).agents).map(([name, a]) => ({ name, running: up.has(name), cwd: a.cwd, created: a.created }));
+  const box = !!(await boxState(projectId, runner))?.running;
+  const up = box ? await running(projectId, runner) : new Set<string>();
+  const own: { name: string; running: boolean; cwd: string; created: string; team?: true }[] =
+    Object.entries((await load(projectId)).agents).map(([name, a]) => ({ name, running: up.has(name), cwd: a.cwd, created: a.created }));
+  if (!(await teamOn(projectId))) return own;
+  const live = box && await teamRunning(projectId, runner);
+  return [...[COORDINATOR, WORKERS].map((name) => ({ name, running: live, cwd: '', created: '', team: true as const })), ...own];
 }
 
 export async function agentStop(projectId: string, name: string, o: AgentDeps = {}) {
   const runner = o.runner ?? run;
+  if (ofTeam(name)) return { ...(await teamStop(projectId, { runner })), name };
   if (!(await load(projectId)).agents[name]) throw new MinionsError('NOT_FOUND', `No agent named ${name}.`, 'See `minions agent list`.');
   const was = (await boxState(projectId, runner))?.running ? (await running(projectId, runner)).has(name) : false;
   if (was) await runner('docker', tmux(projectId, ['kill-session', '-t', `=${name}`]));
@@ -80,6 +91,7 @@ export async function agentStop(projectId: string, name: string, o: AgentDeps = 
 
 /** Takes an agent off the list, stopping it first. Its dialog stays in the box and can be continued with /resume. */
 export async function agentRemove(projectId: string, name: string, o: AgentDeps = {}) {
+  if (ofTeam(name)) throw new MinionsError('PRECONDITION', `${name} belongs to the minions team.`, 'Turn the team off with `minions box team off`.');
   const stopped = await agentStop(projectId, name, o);
   const reg = await load(projectId);
   delete reg.agents[name];

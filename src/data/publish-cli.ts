@@ -1,14 +1,13 @@
 // `minions box publish`: the review of a publication in a terminal (docs/design/boxes.md, layer 3). Every new file
 // is asked about on its own; the answers come from the keyboard only.
 import type { Command } from 'commander';
-import { boxGit, boxState } from '../box/box.js';
+import { saveBox } from '../box/save.js';
 import { action, globalOpts, requireMode } from '../core/cli-helpers.js';
 import { MinionsError } from '../core/errors.js';
 import { emit } from '../core/output.js';
 import { projectForPath } from '../host/registry.js';
 import { readlineIO } from '../host/wizard.js';
 import { publish, publishDiff, publishPlan, type PublishFile } from './publish.js';
-import { dataSync } from './sync.js';
 
 export function registerPublish(box: Command): void {
   box.command('publish')
@@ -19,7 +18,7 @@ export function registerPublish(box: Command): void {
       const { json } = globalOpts(cmd);
       if (json || !process.stdin.isTTY) throw new MinionsError('PRECONDITION', 'A publication is approved by a person at a terminal.', 'Run `minions box publish` yourself, or use Publish in the web UI.');
       const ref = await projectForPath(process.cwd());
-      if ((await boxState(ref.projectId))?.running) await dataSync(ref.projectId, { push: false, repoPath: ref.repoPath, inBox: boxGit(ref.projectId) }).catch(() => undefined);
+      await saveBox(ref.projectId, ref.repoPath, { push: false }).catch(() => undefined);
       const plan = await publishPlan(ref.projectId, ref.repoPath, o.branch ? { branch: o.branch } : {});
       const io = readlineIO();
       try {

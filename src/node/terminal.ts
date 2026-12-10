@@ -3,6 +3,7 @@
 import type { WebSocket } from 'ws';
 import { agentStart, attachArgs } from '../box/agents.js';
 import { EXTERNAL, externalAttachArgs, externalStart } from '../box/external.js';
+import { COORDINATOR, teamAttachArgs, WORKERS } from '../box/team.js';
 
 export interface TerminalTarget { projectId: string; agent: string; cols: number; rows: number }
 
@@ -15,7 +16,7 @@ export async function attachTerminal(ws: WebSocket, t: TerminalTarget, repoPath:
     command = ['tmux', externalAttachArgs(t.projectId)];
   } else {
     await agentStart(t.projectId, t.agent);
-    command = ['docker', attachArgs(t.projectId, t.agent, 'xterm-256color')];
+    command = ['docker', t.agent === COORDINATOR || t.agent === WORKERS ? await teamAttachArgs(t.projectId, t.agent, 'xterm-256color') : attachArgs(t.projectId, t.agent, 'xterm-256color')];
   }
   // A native module, loaded only here: every other command works without it (inside a box it is not installed).
   const pty = await import('@lydell/node-pty');

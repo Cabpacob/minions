@@ -1,5 +1,6 @@
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
+import { join } from 'node:path';
 import type { Command } from 'commander';
 import { action, globalOpts, requireMode } from '../core/cli-helpers.js';
 import { MinionsError } from '../core/errors.js';
@@ -9,11 +10,14 @@ import { dataSync } from '../data/sync.js';
 import { exists } from '../core/fsutil.js';
 import { registerPublish } from '../data/publish-cli.js';
 import { projectForPath } from '../host/registry.js';
+import { readlineIO } from '../host/wizard.js';
 import { agentList, agentNew, agentRemove, agentStart, agentStop, attachArgs } from './agents.js';
 import { boxDown, boxGit, boxState, boxUp, containerName } from './box.js';
 import { boxPull, boxPush } from './exchange.js';
 import { externalAttachArgs, externalRunning, externalStart, externalStop } from './external.js';
 import { hostBrowserEnabled, setHostBrowser } from './host-browser.js';
+import { saveBox } from './save.js';
+import { COORDINATOR, saveTeamToken, teamAttachArgs, teamDisable, teamEnable, teamOn, teamRunning, WORKERS } from './team.js';
 
 export function register(program: Command): void {
   const box = program.command('box')
@@ -40,7 +44,7 @@ export function register(program: Command): void {
       const ref = await projectForPath(process.cwd());
       const data = await exists(projectPaths(ref.projectId).dataGitDir);
       // The repositories inside the box can be read only while it runs: take their commits before it stops.
-      if (data && (await boxState(ref.projectId))?.running) await dataSync(ref.projectId, { push: false, inBox: boxGit(ref.projectId) }).catch(() => undefined);
+      if (data && (await boxState(ref.projectId))?.running) await saveBox(ref.projectId, ref.repoPath, { push: false }).catch(() => undefined);
       const r = await boxDown(ref.projectId);
       let sync: string | undefined;
       if (data) sync = await dataSync(ref.projectId, { repoPath: ref.repoPath }).then((s) => `data synced${s.pushed ? ' and pushed' : ''}`, (e: Error) => `data sync failed: ${e.message}`);
@@ -68,6 +72,37 @@ export function register(program: Command): void {
       if (state) await setHostBrowser(ref.projectId, state === 'on');
       const on = await hostBrowserEnabled(ref.projectId);
       emit({ hostBrowser: on }, { json, human: () => (on ? 'The agents of this box may connect to your Chrome through the Playwright extension.' : 'The agents of this box cannot reach your Chrome.') });
+    }));
+
+  box.command('team [state]')
+    .description('The minions team inside this box, for long unattended work: a coordinator that plans and headless workers that do the tasks. `on` sets it up and starts it, `off` stops it, without an argument it shows the setting')
+    .option('--token-stdin', 'with `on`: read the workers\' token (of `claude setup-token`) from piped input instead of asking for it')
+    .action(action(async (state: string | undefined, o: { tokenStdin?: boolean }, cmd: Command) => {
+      requireMode('host');
+      const { json } = globalOpts(cmd);
+      const ref = await projectForPath(process.cwd());
+      if (state !== undefined && state !== 'on' && state !== 'off') throw new MinionsError('PRECONDITION', `'${state}' is neither on nor off.`);
+      if (state === 'on') {
+        const tokenFile = join(projectPaths(ref.projectId).secretsDir, 'claude-headless-token');
+        if (o.tokenStdin) {
+          let text = '';
+          for await (const chunk of process.stdin) text += chunk;
+          await saveTeamToken(ref.projectId, text);
+        } else if (!(await exists(tokenFile)) && process.stdin.isTTY && !json) {
+          const io = readlineIO();
+          try {
+            const token = await io.secret?.('The team\'s workers need a token of their own. Run `claude setup-token` in another terminal and paste what it prints (nothing is shown): ');
+            if (token) await saveTeamToken(ref.projectId, token);
+          } finally { io.close?.(); }
+        }
+        const r = await teamEnable(ref.projectId);
+        emit(r, { json, human: () => `The team is on${r.first ? ' (set up for the first time)' : ''}. Its coordinator is the agent \`coordinator\` of this box: \`minions agent attach coordinator\`, or its tab in the web UI.` });
+        return;
+      }
+      if (state === 'off') await teamDisable(ref.projectId);
+      const on = await teamOn(ref.projectId);
+      const running = on && await teamRunning(ref.projectId);
+      emit({ on, running }, { json, human: () => (on ? `The team is on; its coordinator ${running ? 'runs' : 'does not run (it starts when you open it)'}.` : 'The team is off.') });
     }));
 
   registerPublish(box);
@@ -131,7 +166,8 @@ export function register(program: Command): void {
       requireMode('host');
       const ref = await projectForPath(process.cwd());
       await agentStart(ref.projectId, name);
-      const [code] = await once(spawn('docker', attachArgs(ref.projectId, name), { stdio: 'inherit' }), 'close');
+      const args = name === COORDINATOR || name === WORKERS ? await teamAttachArgs(ref.projectId, name) : attachArgs(ref.projectId, name);
+      const [code] = await once(spawn('docker', args, { stdio: 'inherit' }), 'close');
       process.exitCode = typeof code === 'number' ? code : 1;
     }));
 
