@@ -24,21 +24,37 @@ const MAX_SCAN_BYTES = 20 * 1024 * 1024;
 
 // Never published, whatever the owner ticks: what agents and sessions leave behind, and files that hold data.
 export const REFUSED: readonly [glob: string, why: string][] = [
-  ['.claude/**', 'Claude Code state'], ['**/.claude/**', 'Claude Code state'], ['**/MEMORY.md', 'agent memory'],
+  ['.claude/**', 'Claude Code state'], ['**/.claude/**', 'Claude Code state'], ['**/memory.md', 'agent memory'],
   ['**/*.jsonl', 'a session log or data file'], ['**/*.log', 'a log'], ['**/logs/**', 'a log'],
   ['**/.env', 'a secrets file'], ['**/.env.*', 'a secrets file'], ['**/user-data/**', 'user data'], ['**/private/**', 'private data'],
   ['**/.playwright-mcp/**', 'browser snapshots'], ['**/*.sqlite', 'a database'], ['**/*.sqlite3', 'a database'], ['**/*.db', 'a database'],
 ];
 const ENV_TEMPLATE = /(^|\/)\.env\.(example|sample|template)$/;
-export const refusedWhy = (path: string): string | null =>
-  (ENV_TEMPLATE.test(path) ? null : REFUSED.find(([glob]) => globToRegExp(glob).test(path) || globToRegExp(glob).test(`x/${path}`))?.[1] ?? null);
+// A name with a line break or another control character is read differently by every tool that meets it.
+const ODD_NAME = /[\u0000-\u001f\u007f\ufffd]/;
+export function refusedWhy(path: string): string | null {
+  if (ODD_NAME.test(path)) return 'a file name with control characters';
+  // The rules are in lower case, and so is what they are held against: `.ENV` is `.env` on many machines.
+  const p = path.toLowerCase();
+  const template = ENV_TEMPLATE.test(p);
+  for (const [glob, why] of REFUSED) {
+    // A template of an env file is exempt from the env rule, and from no other.
+    if (template && glob === '**/.env.*') continue;
+    const rule = globToRegExp(glob);
+    // An entry that itself has the name of a refused folder (a link, a submodule) is refused like what is under it.
+    if ([p, `x/${p}`, `${p}/x`, `x/${p}/x`].some((candidate) => rule.test(candidate))) return why;
+  }
+  return null;
+}
 
 export interface PublishFile {
   path: string; status: 'new' | 'changed' | 'deleted'; blob: string | null; mode: string | null;
   /** Why the file is never published: a refused path, or a secret of this project found in it. */
   kept?: string;
-  /** Something in it looks like a token or a password: published only when the owner says for this file that it is none. */
+  /** Published only when the owner says so for this file: something in it looks like a token or a password, or it is binary. */
   suspect?: boolean;
+  /** Its content cannot be shown as text, so it cannot be checked by reading either. */
+  binary?: boolean;
 }
 export interface PublishPlan { repository: string; visibility: Visibility | 'unknown'; branch: string; branches: string[]; base: string | null; source: string; files: PublishFile[] }
 export interface PublishDeps { runner?: Runner; remote?: { url: string; name: string; visibility: Visibility | 'unknown' }; now?: () => Date }
@@ -87,10 +103,15 @@ export async function publishPlan(projectId: string, repoPath: string, o: Publis
     const why = refusedWhy(path);
     if (why && f.status !== 'deleted') f.kept = why;
     else if (f.blob && mode !== '160000') {
-      const data = await blobOf(gitDir, f.blob);
-      if (data.length > MAX_SCAN_BYTES) f.kept = 'too large to check for secrets';
-      else if (known.some((k) => data.includes(k))) f.kept = 'it holds a secret of this project';
-      else if (maskBuffer(data, []).masked > 0) f.suspect = true;
+      const size = Number((await git(runner, gitDir, ['cat-file', '-s', f.blob])).stdout.trim());
+      if (!(size <= MAX_SCAN_BYTES)) f.kept = 'too large to check for secrets';
+      else {
+        const data = await blobOf(gitDir, f.blob);
+        if (known.some((k) => data.includes(k))) f.kept = 'it holds a secret of this project';
+        // A secret can hide in a form no pattern sees (compressed, another encoding): what cannot be read is not waved through.
+        else if (data.subarray(0, 8000).includes(0)) { f.suspect = true; f.binary = true; }
+        else if (maskBuffer(data, []).masked > 0) f.suspect = true;
+      }
     }
     files.push(f);
   }
@@ -102,7 +123,8 @@ export async function publishDiff(projectId: string, o: { base: string | null; s
   const runner = o.runner ?? run;
   const gitDir = projectPaths(projectId).dataGitDir;
   for (const sha of [o.base, o.source]) if (sha !== null && !/^[0-9a-f]{40,64}$/.test(sha)) throw new MinionsError('PRECONDITION', 'Not a commit.');
-  const r = await git(runner, gitDir, ['diff', '--no-color', '--no-ext-diff', '--no-renames', o.base ?? await emptyTree(gitDir, runner), o.source, '--', o.path], true);
+  // The path is that file and nothing else: `:(icase)x` or `:/x` would show the change of another one.
+  const r = await git(runner, gitDir, ['--literal-pathspecs', 'diff', '--no-color', '--no-ext-diff', '--no-renames', o.base ?? await emptyTree(gitDir, runner), o.source, '--', o.path], true);
   return r.stdout.length > 200_000 ? `${r.stdout.slice(0, 200_000)}\n... (the rest is not shown; the file is long)\n` : r.stdout;
 }
 
@@ -126,7 +148,7 @@ export async function publish(projectId: string, repoPath: string, o: PublishDep
     const f = plan.files.find((x) => x.path === path);
     if (!f) throw new MinionsError('POLICY_DENIED', `${path} is not among the reviewed changes.`);
     if (f.kept) throw new MinionsError('POLICY_DENIED', `${path} is never published: ${f.kept}.`);
-    if (f.suspect && !o.notSecret?.includes(path)) throw new MinionsError('POLICY_DENIED', `${path} holds something that looks like a token or a password.`, 'Look at it. When it is none, say so for this file and publish again.');
+    if (f.suspect && !o.notSecret?.includes(path)) throw new MinionsError('POLICY_DENIED', f.binary ? `${path} is binary: what is in it cannot be read here.` : `${path} holds something that looks like a token or a password.`, 'Look at it. When it holds no secret, say so for this file and publish again.');
     return f;
   });
   if (!chosen.length) throw new MinionsError('PRECONDITION', 'Nothing was chosen to publish.');

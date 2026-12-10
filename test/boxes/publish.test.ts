@@ -73,6 +73,12 @@ describe('refused paths', () => {
     for (const p of ['.claude/settings.json', 'pkg/.claude/skills/a.md', 'MEMORY.md', 'agent/memory/MEMORY.md', 'agent/s.jsonl', 'debug.log', 'logs/run.txt', '.env', 'web/.env.local', 'user-data/cv.pdf', 'private/x', '.playwright-mcp/page.yml', 'app.sqlite', 'x.db']) {
       expect(refusedWhy(p), p).not.toBeNull();
     }
+    // The exemption of an env template is from the env rule alone.
+    for (const p of ['.claude/.env.example', 'private/.env.sample', 'logs/.env.template']) expect(refusedWhy(p), p).not.toBeNull();
+    // Other spellings of the same names, and an entry that is itself called like a refused folder.
+    for (const p of ['.ENV', 'x.JSONL', '.Claude/settings.json', 'Memory.md', 'LOGS/a.txt', '.claude', 'private', 'vendor/logs']) expect(refusedWhy(p), p).not.toBeNull();
+    // A line break in a name hides the name from a rule; such names are not published at all.
+    for (const p of ['private/a\nb.txt', 'd\n/.env', 'ok\tname.md', 'bad\ufffdname.md']) expect(refusedWhy(p), JSON.stringify(p)).toBe('a file name with control characters');
     for (const p of ['README.md', 'src/memory/alloc.c', '.env.example', 'web/.env.template', 'docs/logs.md', 'src/database.ts', '.minions/Dockerfile']) expect(refusedWhy(p), p).toBeNull();
   });
 });
@@ -136,6 +142,27 @@ describe('a publication', () => {
     expect(published('test/fixture.js')).toContain(LOOKALIKE);
     // That does not open the door for a real secret.
     await expect(go(['src/config.js'], { notSecret: ['src/config.js'] })).rejects.toMatchObject({ code: 'POLICY_DENIED' });
+  });
+
+  it('carries a file it cannot read only on the owner\'s word, and never one too large to check', async () => {
+    writeFileSync(join(work, 'big.bin'), Buffer.alloc(21 * 1024 * 1024, 1));
+    boxCommit('Binary files', { 'tool.bin': 'MZ\u0000\u0000binary', 'plain.txt': 'text\n' });
+    const by = Object.fromEntries((await plan()).files.map((f) => [f.path, f]));
+    expect(by['tool.bin']).toMatchObject({ suspect: true, binary: true });
+    expect(by['plain.txt']!.suspect).toBeUndefined();
+    expect(by['big.bin']!.kept).toBe('too large to check for secrets');
+    await expect(go(['tool.bin'])).rejects.toMatchObject({ code: 'POLICY_DENIED' });
+    await expect(go(['big.bin'], { notSecret: ['big.bin'] })).rejects.toMatchObject({ code: 'POLICY_DENIED' });
+    await go(['tool.bin'], { notSecret: ['tool.bin'] });
+    expect(published('tool.bin')).toContain('binary');
+  });
+
+  it('shows the change of the file that is named, whatever the name looks like to git', async () => {
+    boxCommit('An odd name', { ':(icase)readme.md': 'the odd file\'s own text\n', ':/README.md': 'another one\n' });
+    const p = await plan();
+    expect(await publishDiff(ID, { base: p.base, source: p.source, path: ':(icase)readme.md', runner })).toContain('+the odd file\'s own text');
+    expect(await publishDiff(ID, { base: p.base, source: p.source, path: ':/README.md', runner })).toContain('+another one');
+    expect(await publishDiff(ID, { base: p.base, source: p.source, path: ':(icase)readme.md', runner })).not.toContain('Now with a feature');
   });
 
   it('refuses a message with a secret, an empty message and an empty choice', async () => {

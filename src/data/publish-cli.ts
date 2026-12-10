@@ -3,11 +3,15 @@
 import type { Command } from 'commander';
 import { saveBox } from '../box/save.js';
 import { action, globalOpts, requireMode } from '../core/cli-helpers.js';
+import { displayText } from '../core/control-chars.js';
 import { MinionsError } from '../core/errors.js';
 import { emit } from '../core/output.js';
 import { projectForPath } from '../host/registry.js';
 import { readlineIO } from '../host/wizard.js';
 import { publish, publishDiff, publishPlan, type PublishFile } from './publish.js';
+
+// File names and file contents come from the box: on the terminal they are text, never commands to it.
+const shown = (text: string) => text.split('\n').map(displayText).join('\n');
 
 export function registerPublish(box: Command): void {
   box.command('publish')
@@ -26,25 +30,25 @@ export function registerPublish(box: Command): void {
           for (;;) {
             const a = (await io.ask(`${question} (y/N${f ? '/d to read it' : ''})`, 'N')).toLowerCase();
             if (a !== 'd' || !f) return a === 'y' || a === 'yes';
-            io.info(await publishDiff(ref.projectId, { base: plan.base, source: plan.source, path: f.path }) || '(no text to show)');
+            io.info(shown(await publishDiff(ref.projectId, { base: plan.base, source: plan.source, path: f.path })) || '(no text to show)');
           }
         };
         io.info(`${plan.repository} (${plan.visibility}), branch ${plan.branch}: ${plan.files.length} file${plan.files.length === 1 ? '' : 's'} differ from what is public.`);
         if (!plan.files.length) return;
-        for (const f of plan.files.filter((x) => x.kept)) io.info(`  stays private: ${f.path} (${f.kept})`);
+        for (const f of plan.files.filter((x) => x.kept)) io.info(`  stays private: ${shown(f.path)} (${f.kept})`);
         const open = plan.files.filter((x) => !x.kept);
         const paths: string[] = [], notSecret: string[] = [];
         const take = async (f: PublishFile) => {
           if (f.suspect) {
-            if (!(await yes(`  ${f.path} looks like it holds a token or a password. Is it none?`, f))) return;
+            if (!(await yes(f.binary ? `  ${shown(f.path)} is binary: what is in it cannot be shown. Do you know that it holds no secret?` : `  ${shown(f.path)} looks like it holds a token or a password. Is it none?`, f))) return;
             notSecret.push(f.path);
           }
           paths.push(f.path);
         };
-        for (const f of open.filter((x) => x.status === 'new')) if (await yes(`Publish the new file ${f.path}?`, f)) await take(f);
+        for (const f of open.filter((x) => x.status === 'new')) if (await yes(`Publish the new file ${shown(f.path)}?`, f)) await take(f);
         const changes = open.filter((x) => x.status !== 'new');
         if (changes.length) {
-          for (const f of changes) io.info(`  ${f.status}: ${f.path}`);
+          for (const f of changes) io.info(`  ${f.status}: ${shown(f.path)}`);
           if (await yes(`Publish these ${changes.length} change${changes.length === 1 ? '' : 's'} to files that are public already?`)) for (const f of changes) await take(f);
         }
         if (!paths.length) { io.info('Nothing was published.'); return; }

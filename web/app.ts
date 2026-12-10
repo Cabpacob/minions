@@ -11,7 +11,7 @@ interface Project {
   /** The main repository is public: nothing reaches it until the owner publishes. */
   publish?: boolean;
 }
-interface PublishFile { path: string; status: 'new' | 'changed' | 'deleted'; kept?: string; suspect?: boolean }
+interface PublishFile { path: string; status: 'new' | 'changed' | 'deleted'; kept?: string; suspect?: boolean; binary?: boolean }
 interface PublishPlan { repository: string; branch: string; branches: string[]; base: string | null; source: string; files: PublishFile[] }
 interface Listing { projects: Project[]; templates: string[]; home: string; waiting?: number }
 interface Tab { key: string; projectId: string; peer: string | undefined; agent: string; title: string; pane: HTMLElement; term: Terminal; fit: FitAddon; ws: WebSocket | null }
@@ -259,7 +259,7 @@ async function publishDialog(p: Project, branch?: string): Promise<void> {
     if (!f.suspect) return line;
     const none = el('input', { type: 'checkbox' });
     sure.set(f.path, none);
-    return el('div', {}, line, el('label', { class: 'check warn' }, none, el('span', {}, 'Something in it looks like a token or a password. I read it: it is none.')));
+    return el('div', {}, line, el('label', { class: 'check warn' }, none, el('span', {}, f.binary ? 'It is binary: what is in it cannot be shown here. I know that it holds no secret.' : 'Something in it looks like a token or a password. I read it: it is none.')));
   };
   const added = plan.files.filter((f) => f.status === 'new'), changed = plan.files.filter((f) => f.status !== 'new');
   const message = el('input', { type: 'text', placeholder: 'what this publication is, in one line', required: true });
