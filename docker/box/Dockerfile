@@ -17,6 +17,14 @@ RUN npm install -g --no-fund --no-audit \
  && mkdir -p /home/agent /workspace
 
 COPY docker/box/tmux.conf /etc/tmux.conf
+# Claude Code settings no agent can override: no git push, secrets masked in tool output, a sync request after each turn.
+COPY docker/box/managed-settings.json /etc/claude-code/managed-settings.json
+# Git hooks for every repository in the box: a secret check before a commit, then the repository's own hooks.
+COPY docker/box/git-hooks/ /opt/minions/git-hooks/
+RUN chmod 0755 /opt/minions/git-hooks/forward /opt/minions/git-hooks/pre-commit \
+ && for h in applypatch-msg pre-applypatch post-applypatch prepare-commit-msg commit-msg post-commit pre-merge-commit pre-rebase \
+             post-checkout post-merge pre-push post-rewrite pre-auto-gc; do ln -s forward "/opt/minions/git-hooks/$h"; done \
+ && git config --system core.hooksPath /opt/minions/git-hooks
 COPY package.json /opt/minions/pkg/package.json
 COPY dist/ /opt/minions/pkg/dist/
 COPY templates/ /opt/minions/pkg/templates/

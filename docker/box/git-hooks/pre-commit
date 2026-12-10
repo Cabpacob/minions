@@ -1,0 +1,6 @@
+#!/bin/sh
+# An early warning: no secret value of this box in a commit. Then the repository's own hook, if it has one.
+minions data check-staged || exit 1
+hook="$(git rev-parse --git-common-dir 2>/dev/null)/hooks/pre-commit"
+[ -x "$hook" ] && exec "$hook" "$@"
+exit 0

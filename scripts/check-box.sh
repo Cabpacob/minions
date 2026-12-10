@@ -98,6 +98,15 @@ check "files in the box survived the new container" "[ \"\$(in_box cat /home/age
 check "the agents are listed as stopped after the new container" "[ \"\$($CLI agent list | grep -v ^external | grep -c stopped)\" = 2 ]"
 check "agent start brings agent-1 back" "$CLI agent start agent-1 | grep -q 'agent-1: started' && in_box tmux -L agents has-session -t =agent-1"
 
+# The box's git hook: a commit that holds a secret value named by a secret file of the box is refused.
+in_box sh -c 'cd /workspace/repo && echo "API_TOKEN=fake-secret-value-123456" > .env && echo "t = \"fake-secret-value-123456\"" > leak.txt && git add leak.txt'
+check "a commit with a secret value is refused inside the box" "! in_box git -C /workspace/repo commit -q -m leak"
+# Claude Code settings that no agent can override: no git push, secrets masked in tool output.
+in_box sh -c 'printf "%s" "{\"cwd\":\"/workspace/repo\",\"tool_response\":{\"stdout\":\"the value is fake-secret-value-123456\"}}" > /tmp/hook-in.json'
+check "the output hook masks a secret that a tool printed" "in_box sh -c 'minions data mask-output < /tmp/hook-in.json' | grep -q REDACTED"
+check "the managed settings deny git push" "in_box grep -q 'Bash(git push' /etc/claude-code/managed-settings.json"
+in_box sh -c 'cd /workspace/repo && git reset -q leak.txt && rm leak.txt .env'
+
 # Commits made inside the box reach the data repository (kept local here: no GitHub in this check) and come back.
 BRANCH="$(git -C "$REPO" symbolic-ref --short HEAD)"
 DATA="$MINIONS_HOME/projects/$ID/data.git"

@@ -203,9 +203,14 @@ GitHub and Claude Code, and prints PASS or FAIL per criterion) and negative chec
   worked; its box commands ran through the fixed path of `minions`; `/remote-control` reported an active session;
   its two dialogs reached the snapshot. A PATH entry for `minions` did not reach the agent's shell, hence the
   fixed path.
-- **2.9 Hooks the agent cannot turn off:** no `git push`, masking of tool output where Claude Code allows it, a sync
-  at the end of a session, a secret check before a commit. *Check:* the hook still fires after the agent edits its
-  own settings; a secret printed by a command is masked in the transcript.
+- **2.9 Done: hooks the agent cannot turn off.** The image holds `/etc/claude-code/managed-settings.json`, which
+  Claude Code ranks above every other settings level and which sits on the read-only root: `git push` is denied
+  (deny rules hold in every permission mode), a PostToolUse hook replaces a tool's output with a masked copy
+  before the model sees it, and a Stop and a SessionEnd hook leave a sync request for the node. A git hook for
+  every repository in the box refuses a commit that holds a secret value of the box and then runs the
+  repository's own hook. *Result (2026-12-10):* live, an agent in bypass mode saw `API_TOKEN=[REDACTED…]` for
+  `cat .env`, its stored dialog held no copy of the value, `git push` was denied "by enterprise managed
+  settings", and a commit with the value was refused. The sync request waits for the node of stage 4.
 
 ### Stage 3. Project tools
 

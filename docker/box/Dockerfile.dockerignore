@@ -8,4 +8,7 @@
 !docker/
 !docker/box/
 !docker/box/tmux.conf
+!docker/box/managed-settings.json
+!docker/box/git-hooks/
+!docker/box/git-hooks/**
 dist/**/*.map

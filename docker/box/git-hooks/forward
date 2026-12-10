@@ -1,0 +1,5 @@
+#!/bin/sh
+# core.hooksPath points here for every repository in the box: pass on to the repository's own hook, if it has one.
+hook="$(git rev-parse --git-common-dir 2>/dev/null)/hooks/$(basename "$0")"
+[ -x "$hook" ] && exec "$hook" "$@"
+exit 0

@@ -3,7 +3,10 @@ import { action, globalOpts, requireMode } from '../core/cli-helpers.js';
 import { emit } from '../core/output.js';
 import { boxGit, boxState } from '../box/box.js';
 import { projectForPath } from '../host/registry.js';
+import { MinionsError } from '../core/errors.js';
 import { dataRestore } from './restore.js';
+import { stagedSecrets } from './staged.js';
+import { maskOutputHook } from './tool-output.js';
 import { dataInit, dataStatus, dataSync } from './sync.js';
 
 const short = (sha: string | null | undefined) => (sha ? sha.slice(0, 7) : 'none');
@@ -55,6 +58,27 @@ export function register(program: Command): void {
           + (r.secrets.length ? `\nEnter these secrets again (the files hold keys without values):\n${r.secrets.map((p) => `  ${p}`).join('\n')}` : ''),
       });
     }));
+
+  data.command('check-staged')
+    .description('Inside the box, as a git pre-commit hook: refuse the commit when a staged file holds a secret value named by the box\'s secret files')
+    .action(action(async (_o: unknown, cmd: Command) => {
+      const { json } = globalOpts(cmd);
+      const hit = await stagedSecrets(process.cwd(), [process.env.HOME ?? '/home/agent', '/workspace']);
+      if (hit.length) throw new MinionsError('POLICY_DENIED', `These staged files hold a secret value: ${hit.join(', ')}.`, 'Take the value out (read it from the environment or a secret file instead), then commit again.');
+      emit({ ok: true }, { json, human: () => '' });
+    }));
+
+  data.command('mask-output')
+    .description('Inside the box, as a Claude Code PostToolUse hook: mask secrets in a tool\'s output before the model sees it')
+    .action(async () => {
+      // A hook must never break the tool call it follows: any failure means "no change".
+      try {
+        let stdin = '';
+        for await (const chunk of process.stdin) stdin += chunk;
+        const out = await maskOutputHook(stdin);
+        if (out) process.stdout.write(`${out}\n`);
+      } catch { /* no change */ }
+    });
 
   data.command('status')
     .description('Show the data repository, its visibility on GitHub, the last sync and what it left out, by rule')
