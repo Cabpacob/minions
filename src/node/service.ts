@@ -15,7 +15,8 @@ export function unitText(o: { node: string; cli: string; env: NodeJS.ProcessEnv 
   const keep = ['PATH', 'CLAUDE_CONFIG_DIR', 'MINIONS_HOME', 'SSH_AUTH_SOCK'].filter((k) => o.env[k]);
   return ['[Unit]', 'Description=minions node: web UI, agent terminals and data syncs', 'After=network-online.target', '',
     '[Service]', `ExecStart=${quote(o.node)} ${quote(o.cli)} node start`, ...keep.map((k) => `Environment=${quote(`${k}=${o.env[k]}`)}`),
-    'Restart=on-failure', 'RestartSec=5', '', '[Install]', 'WantedBy=default.target', ''].join('\n');
+    // Stopping the node leaves what it started for the owner: the external agent's tmux, a Chrome it had to launch.
+    'KillMode=process', 'Restart=on-failure', 'RestartSec=5', '', '[Install]', 'WantedBy=default.target', ''].join('\n');
 }
 
 export async function installService(o: { runner?: Runner; home?: string; env?: NodeJS.ProcessEnv } = {}) {

@@ -36,6 +36,8 @@ export function register(program: Command): void {
       stopLoop();
       stopBrowser();
       await handle.close();
+      // Open terminals and browser connections would keep the process alive.
+      process.exit(0);
     }));
 
   node.command('status')

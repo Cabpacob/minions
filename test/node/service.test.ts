@@ -19,6 +19,7 @@ describe('the node service', () => {
     expect(text).toContain('Environment="CLAUDE_CONFIG_DIR=/home/a/.claude-x"');
     expect(text).not.toContain('OTHER');
     expect(text).toContain('WantedBy=default.target');
+    expect(text).toContain('KillMode=process');
   });
 
   it('is installed, enabled and started, and removed again', async () => {
