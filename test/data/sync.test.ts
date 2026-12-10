@@ -167,6 +167,7 @@ describe('dataSync', () => {
     const r = await dataSync(ID, { runner, snapshot: snap });
     expect([...known].sort()).toEqual(['gho_hostTokenValue123', 'provisioned-secret-1', 'stored-token-value-2']);
     expect(r).toMatchObject({ ...result, pushed: true, repository: 'ada/app-data' });
+    expect(calls.some((c) => c.includes('gc') && c.includes('--auto'))).toBe(true);
     expect(JSON.parse(readFileSync(join(paths.dir, 'minions-sync.json'), 'utf8'))).toMatchObject({ commit: 'abc1234', pushed: true });
   });
 

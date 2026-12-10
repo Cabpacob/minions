@@ -142,6 +142,8 @@ export async function dataSync(projectId: string, o: DataDeps & { push?: boolean
     }
     const result = await (o.snapshot ?? snapshot)({ boxDir: paths.boxDir, gitDir: paths.dataGitDir, known, ...(o.now ? { now: o.now } : {}) });
     Object.assign(record, result);
+    // Every snapshot adds a pack; git folds them into one once there are many.
+    await git(runner, paths.dataGitDir, ['gc', '--auto', '--quiet'], true);
     let repository: string | undefined;
     if (o.push !== false) {
       repository = await pushData(paths.dataGitDir, runner);
