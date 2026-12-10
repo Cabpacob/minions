@@ -200,5 +200,12 @@ the trees and continuing an agent's dialog with `--resume`; then on a second mac
 
 One action and its expected result for every requirement, run first by the implementer and then by the owner.
 
+## Possible later improvements
+
+- **Move away from tmux.** tmux is a second terminal between Claude Code and the browser: scrolling back, selecting
+  text and some keys behave differently from a plain terminal. A small holder process of our own (it owns the
+  agent's pseudo-terminal, logs its output and relays it unchanged) would remove that layer. tmux stays for now:
+  the minions coordinator starts in it.
+
 Not in scope: one project running on two machines at once; hosts other than GitHub. Linux comes first; macOS
 support is dropped wherever it gets in the way.
