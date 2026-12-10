@@ -20,7 +20,7 @@ the repository).
 
 | Do this | Expect | Implementer's run |
 |---|---|---|
-| `minions project new <name>` in an empty parent folder. | A private repository `<you>/<name>` and a private `<you>/<name>-data` exist on GitHub; the folder is a checkout with one commit. | `check-project.sh`: 11 of 11. |
+| `minions project new <name>` in an empty parent folder. | A private repository `<you>/<name>` and a private `<you>/<name>-data` exist on GitHub; the folder is a checkout with one commit. | `check-project.sh`: 12 of 12. |
 | `minions project new <name> --public`. | The files of the first commit are listed and nothing is created until you approve them; `<name>-data` is private all the same. | `test/boxes/project.test.ts` (the approval; no public repository was created on GitHub). |
 | `minions project add <folder>` for a checkout without a GitHub origin. | Refused, with the reason. | `test/data/sync.test.ts`. |
 

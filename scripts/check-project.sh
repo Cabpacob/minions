@@ -53,8 +53,10 @@ check "a second project of that name is refused" "(cd $TMP/work1 && ! $CLI proje
 ID1="$(ls "$MINIONS_HOME/projects")"
 STAMP="box commit $(date +%s)"
 docker exec "minions-box-${ID1:0:8}" sh -c "cd /workspace/repo && date > box.txt && git add box.txt && git commit -q -m '$STAMP' && echo note > /home/agent/note.txt"
+BOX_COMMIT="$(docker exec "minions-box-${ID1:0:8}" git -C /workspace/repo rev-parse HEAD)"
 check "box down syncs and pushes" "$CLI box down | grep -q 'data synced and pushed'"
-check "the box branch reached the private main repository" "git ls-remote git@github.com:$OWNER/$NAME.git refs/heads/main | grep -qv \"\$(git rev-parse HEAD)\""
+check "the box branch reached the private main repository" "git ls-remote git@github.com:$OWNER/$NAME.git refs/heads/main | grep -q '$BOX_COMMIT'"
+check "the checkout was moved forward to it" "[ \"\$(git rev-parse HEAD)\" = '$BOX_COMMIT' ] && [ -f box.txt ]"
 
 # Another machine: a fresh data root and an empty work folder.
 export MINIONS_HOME="$TMP/home2"
