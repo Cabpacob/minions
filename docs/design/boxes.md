@@ -1,6 +1,6 @@
 # Boxes, agents and the private data repository (design)
 
-Status: **design; phase 1 in progress.** Owner requirements of 2026-12-09.
+Status: **design; stage 1 in progress.** Owner requirements of 2026-12-09 and 2026-12-10.
 
 ## Requirements
 
@@ -20,6 +20,7 @@ Status: **design; phase 1 in progress.** Owner requirements of 2026-12-09.
 5. An app, a local web client first: add a project of this or another machine in the network (a machine that adds
    a project of another one creates a token, which is typed on the machine that holds the project), open the
    external agent (starting it when needed), create internal agents, and see each running agent as a real terminal.
+6. Tools that create a new project.
 
 ## Terms
 
@@ -90,13 +91,108 @@ the node, the external agent and Docker.
   trusts A. The binding to both fingerprints stops a man in the middle; the token's length stops guessing.
 - The browser talks only to its own node, which proxies to paired nodes.
 
-## Phases
+## Plan
 
-1. Data repository: snapshot, masking, the private check and the push (`minions data init|sync|status`).
-2. Box: image, mounts, minions inside, internal agents in tmux, the external agent, nested repository refs.
-3. Node and the local web UI: projects, agents, terminals.
-4. Pairing and proxying between machines.
-5. Publishing to public repositories with approvals; restoring a project from its repositories on a new machine.
+A stage is done only when its live check passes. Each step has automated tests (unit, real git, real containers,
+Playwright for the UI), a live check (`scripts/check-<stage>.sh` runs the real scenario on the machine, with Docker,
+GitHub and Claude Code, and prints PASS or FAIL per criterion) and negative checks (what is forbidden does not pass).
+
+### Stage 0. Risky assumptions first
+
+- **0.1 Claude Code in a container.** Read-only root; home, workspace and `/tmp` mounted from `box/internal`; the
+  container user has the owner's uid. *Check:* a login survives a container restart; files on the host belong to the
+  owner; a write outside the mounts fails.
+- **0.2 minions inside the container.** *Check:* a trivial task goes from a request to the coordinator to a commit on
+  an `agent/*` branch. Otherwise list what breaks on Linux and decide: fix it, or use plain Claude Code agents first.
+- **0.3 Terminal in the browser.** xterm.js ⇄ WebSocket ⇄ node-pty ⇄ `docker exec … tmux attach`. *Check:* the Claude
+  Code UI draws correctly; typing, paste, scrolling back, selecting text, Shift+Enter and resizing work; the dialog
+  continues after a page reload.
+- **0.4 The data sync against GitHub.** A temporary private repository: `init`, `sync`, clone elsewhere. *Check:*
+  the content matches; a push aimed at a public repository is refused.
+- **0.5 Masking on real data.** A local snapshot of real Claude Code transcripts, never pushed. *Check:* gitleaks and
+  a search for the known tokens find nothing; the owner reviews a sample of what was masked without need.
+
+### Stage 1. Data repository
+
+- **1.1 Done:** masking, secret files, the snapshot, `minions data init|sync|status`.
+- **1.2 Secret files as templates.** Keys and structure stay, every value is masked; SSH keys stay out. *Check:* the
+  snapshot holds `.env` with its keys and no value.
+- **1.3 Report of what is left out.** `data status` lists the paths and the rule for each; the owner confirms the
+  default exclusions.
+- **1.4 Restore.** `minions data restore` rebuilds a box from the data repository. *Check:* box A → sync → restore
+  into an empty box B → both trees equal byte for byte, apart from masked spans and excluded paths.
+- **1.5 Automatic runs.** Every 30 minutes; at the end of an agent session and before the box stops (wired in stage
+  2). *Check:* a fake clock in tests; live, a commit reaches GitHub within a minute of stopping the box.
+
+### Stage 2. Box
+
+- **2.1 Base image `minions-box`:** pinned Node, git, tmux, Claude Code, Backlog.md and minions from this
+  repository. *Check:* built by a script; `minions doctor` passes inside.
+- **2.2 Project image:** `.minions/Dockerfile` (`FROM minions-box`), rebuilt only by `minions box rebuild`.
+- **2.3 `minions box up|down|status|rebuild`.** No privileges, no Docker socket, no keys, resource limits, read-only
+  root. *Check:* `docker inspect` shows each property; a write outside `box/internal` fails; `docker diff` is empty.
+- **2.4 Project code.** The box has its own clone and exchanges git bundles with the host. The node pushes agent
+  branches to the main repository only when GitHub says it is private; nothing goes to a public one before stage 6.
+- **2.5 Unpushed commits** of every repository inside the box go to the data repository as `code/*` branches.
+  *Check:* an unpushed commit and an uncommitted edit survive sync → restore.
+- **2.6 The minions team inside** (when 0.2 passed). *Check:* the coordinator makes a small change and the commit
+  reaches the host.
+- **2.7 Internal agents:** `minions agent new|list|attach|stop`. *Check:* three agents run at once; each dialog
+  continues with `--resume` after a box restart.
+- **2.8 External agent:** `minions agent external`. *Check:* a second start attaches to the same session; `git push`
+  and reading an SSH key fail from inside it.
+- **2.9 Hooks the agent cannot turn off:** no `git push`, masking of tool output where Claude Code allows it, a sync
+  at the end of a session, a secret check before a commit. *Check:* the hook still fires after the agent edits its
+  own settings; a secret printed by a command is masked in the transcript.
+
+### Stage 3. Project tools
+
+- **3.1 `minions project new <name>`:** asks the owner, the visibility of the main repository (private by default)
+  and the environment template; creates the folder and its first commit, the main repository, the private
+  `<name>-data`, the box and the image, starts the container and syncs once. `--dry-run` shows every action. For a
+  public project it lists the files and waits for a confirmation before the first push.
+- **3.2 `minions project add <path|GitHub URL>`:** an existing project; when `<name>-data` exists it offers a restore.
+- **3.3 `minions project list|status|remove`;** `remove` never touches GitHub.
+- **3.4 Environment templates:** `base`, `node`, `python`, or the owner's own Dockerfile.
+- **3.5 `minions doctor`:** Docker, tmux, `gh` and its scopes, SSH to GitHub, disk space; per project the image, the
+  container, the data repository's visibility, the age of the last sync and the Claude login.
+
+*Check:* every branch of the wizard with a fake GitHub (a taken name refuses before anything is created; a public
+data repository refuses; a failure half way says what is done and how to continue); live, a script creates a
+temporary project, goes as far as the first sync and cleans up.
+
+### Stage 4. Node and the local web UI
+
+- **4.1 `minions node`:** a systemd user service on 127.0.0.1, a one-time sign-in link from `minions ui`, Host and
+  Origin checks, the sync timers.
+- **4.2 Terminal bridge:** several tabs per agent, reconnects; headless workers as read-only logs.
+- **4.3 UI:** projects; a project's agents, terminals, container and sync state; the wizards of stage 3.
+
+*Check:* Playwright against a real node; a request without a session, with a foreign Origin or a foreign Host is
+refused; the port is closed to other machines.
+
+### Stage 5. Other machines
+
+Certificates and mutual TLS, pairing by token, proxying. *Check:* two nodes on one machine pair and open a terminal
+through the proxy; a wrong, expired or reused token, a man in the middle, an unpaired and a revoked machine are all
+refused; then the same on two real machines.
+
+### Stage 6. Publishing to a public repository
+
+A publish request shows the diff, each new file with its own tick; the approval is signed by a key that only the
+host holds and names the commit and each file's content. *Check:* an unapproved file, a file changed after the
+approval, a refused path, a secret in the diff and a forged approval are all refused; on a temporary public
+repository nothing appears without an approval.
+
+### Stage 7. Moving
+
+`minions project add <URL>` on the new machine restores the box, builds the image, starts the container and asks for
+the secrets named by the templates of 1.2. *Check:* a round trip between two data roots on one machine, comparing
+the trees and continuing an agent's dialog with `--resume`; then on a second machine.
+
+### Stage 8. Acceptance
+
+One action and its expected result for every requirement, run first by the implementer and then by the owner.
 
 Not in scope: one project running on two machines at once; hosts other than GitHub. Linux comes first; macOS
 support is dropped wherever it gets in the way.
