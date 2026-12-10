@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -42,6 +42,21 @@ describe('the node', () => {
     const res = await fetch(`${base}/api/projects`, { headers: { cookie } });
     expect(await res.json()).toMatchObject({ ok: true, data: { projects: [] } });
     expect((await fetch(`${base}/api/projects`, { headers: { cookie: 'minions_session=guess' } })).status).toBe(401);
+  });
+
+  it('keeps a browser signed in across a restart, until its sign-in ends', async () => {
+    const cookie = await signIn();
+    const port = node.port;
+    await node.close();
+    node = await startNode({ port, webDir: join(home, 'web') });
+    expect((await fetch(`${base}/api/projects`, { headers: { cookie } })).status).toBe(200);
+    await node.close();
+    const file = join(nodeDir(), 'sessions.json');
+    const saved = JSON.parse(readFileSync(file, 'utf8')) as Record<string, number>;
+    expect(JSON.stringify(saved)).not.toContain(cookie.split('=')[1]);
+    writeFileSync(file, JSON.stringify(Object.fromEntries(Object.keys(saved).map((k) => [k, Date.now() - 1000]))));
+    node = await startNode({ port, webDir: join(home, 'web') });
+    expect((await fetch(`${base}/api/projects`, { headers: { cookie } })).status).toBe(401);
   });
 
   it('takes a sign-in code once, and not an old or a made-up one', async () => {

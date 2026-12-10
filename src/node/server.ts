@@ -8,7 +8,7 @@ import { agentList, agentNew, agentStart, agentStop } from '../box/agents.js';
 import { boxDown, boxGit, boxState, boxUp } from '../box/box.js';
 import { externalRunning, externalStart, externalStop } from '../box/external.js';
 import { MinionsError } from '../core/errors.js';
-import { exists } from '../core/fsutil.js';
+import { atomicWrite, exists, readJsonIfExists, sha256 } from '../core/fsutil.js';
 import { hostRoot, packageRoot, projectPaths } from '../core/paths.js';
 import { dataStatus, dataSync } from '../data/sync.js';
 import { loadRegistry } from '../host/registry.js';
@@ -19,6 +19,8 @@ export const nodeDir = () => join(hostRoot(), 'node');
 export const nodeInfoPath = () => join(nodeDir(), 'node.json');
 const codesDir = () => join(nodeDir(), 'codes');
 const CODE_TTL_MS = 5 * 60_000;
+const SESSION_TTL_MS = 90 * 24 * 3600_000;
+const sessionsPath = () => join(nodeDir(), 'sessions.json');
 const COOKIE = 'minions_session';
 const TYPES: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml' };
 const STATUS: Record<string, number> = { NOT_FOUND: 404, CONFLICT: 409, PRECONDITION: 412, POLICY_DENIED: 403, AUTH_REQUIRED: 401, INVALID_CONFIG: 400 };
@@ -111,7 +113,10 @@ async function api(method: string, path: string[], req: IncomingMessage): Promis
 export async function startNode(o: NodeOptions = {}): Promise<NodeHandle> {
   const webDir = o.webDir ?? join(packageRoot(), 'dist', 'web');
   const attach = o.attach ?? attachTerminal;
-  const sessions = new Set<string>();
+  // Signed-in browsers by the hash of their cookie, with the time each sign-in ends: kept in a file, so that a
+  // restart of the node signs nobody out.
+  const sessions = new Map(Object.entries((await readJsonIfExists<Record<string, number>>(sessionsPath()).catch(() => undefined)) ?? {}));
+  const signedIn = (req: IncomingMessage) => (sessions.get(sha256(cookieOf(req) ?? '')) ?? 0) > Date.now();
   let port = o.port ?? 7717;
   const hosts = () => new Set([`127.0.0.1:${port}`, `localhost:${port}`]);
   const origins = () => new Set([...hosts()].map((h) => `http://${h}`));
@@ -122,7 +127,7 @@ export async function startNode(o: NodeOptions = {}): Promise<NodeHandle> {
   // A page of another site cannot reach the node: the Host must be ours (no DNS rebinding), a change must come from
   // our own origin, and everything but the static page needs the session cookie.
   const allowed = (req: IncomingMessage, change: boolean) =>
-    hosts().has(req.headers.host ?? '') && (!change || origins().has(req.headers.origin ?? '')) && sessions.has(cookieOf(req) ?? '');
+    hosts().has(req.headers.host ?? '') && (!change || origins().has(req.headers.origin ?? '')) && signedIn(req);
 
   const server = createServer(async (req, res) => {
     try {
@@ -134,8 +139,10 @@ export async function startNode(o: NodeOptions = {}): Promise<NodeHandle> {
           return send(res, 401, { ok: false, error: { code: 'AUTH_REQUIRED', message: 'This sign-in link is used up or too old.', hint: 'Run `minions ui` for a new one.' } });
         }
         const session = randomBytes(32).toString('base64url');
-        sessions.add(session);
-        res.setHeader('set-cookie', `${COOKIE}=${session}; HttpOnly; SameSite=Strict; Path=/`);
+        for (const [hash, until] of sessions) if (until < Date.now()) sessions.delete(hash);
+        sessions.set(sha256(session), Date.now() + SESSION_TTL_MS);
+        await atomicWrite(sessionsPath(), JSON.stringify(Object.fromEntries(sessions)), { mode: 0o600 });
+        res.setHeader('set-cookie', `${COOKIE}=${session}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${SESSION_TTL_MS / 1000}`);
         return send(res, 200, { ok: true });
       }
       if (url.pathname.startsWith('/api/')) {
