@@ -8,6 +8,7 @@ import { atomicWrite, ensureRealDir, readJsonIfExists } from '../core/fsutil.js'
 import { credentialStoreDir, projectPaths } from '../core/paths.js';
 import { createPrivate, dataRepoOf, fullName, parseGithubUrl, requirePrivate, sshUrl, visibility, type GithubRepo, type Visibility } from './github.js';
 import { harvest } from './secret-files.js';
+import { saveExternal } from './external.js';
 import { exportRepos, type BoxGit, type ReposResult } from './repos.js';
 import { boxSecrets, BRANCH, ensureDataRepo, readExcludes, snapshot, type SnapshotResult } from './snapshot.js';
 
@@ -123,6 +124,7 @@ export async function dataSync(projectId: string, o: DataDeps & { push?: boolean
   const record: SyncRecord = { at };
   try {
     const known = await hostSecrets(projectId, runner);
+    if (o.repoPath) await saveExternal(paths.boxDir, o.repoPath).catch(() => 0);
     if (o.inBox) {
       await ensureDataRepo(paths.dataGitDir, runner);
       record.repos = await exportRepos({ boxDir: paths.boxDir, gitDir: paths.dataGitDir, excludes: await readExcludes(paths.boxDir), known: [...known, ...await boxSecrets(paths.boxDir)], inBox: o.inBox, runner });

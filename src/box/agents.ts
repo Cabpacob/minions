@@ -51,6 +51,7 @@ export async function agentNew(projectId: string, name: string | undefined, o: A
   const reg = await load(projectId);
   let chosen = name;
   for (let n = 1; !chosen; n++) if (!reg.agents[`agent-${n}`]) chosen = `agent-${n}`;
+  if (chosen === 'external') throw new MinionsError('PRECONDITION', 'The name external belongs to the external agent.', 'Start that one with `minions agent external`.');
   if (!NAME.test(chosen)) throw new MinionsError('PRECONDITION', `'${chosen}' is not a usable agent name.`, 'Use lowercase letters, digits and dashes, at most 31 characters.');
   if (reg.agents[chosen]) throw new MinionsError('CONFLICT', `An agent named ${chosen} exists already.`, 'Pick another name, or attach to it with `minions agent attach`.');
   await requireBox(projectId, runner);

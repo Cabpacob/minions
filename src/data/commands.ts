@@ -48,10 +48,10 @@ export function register(program: Command): void {
       requireMode('host');
       const { json } = globalOpts(cmd);
       const ref = await projectForPath(process.cwd());
-      const r = await dataRestore(ref.projectId);
+      const r = await dataRestore(ref.projectId, { repoPath: ref.repoPath });
       emit(r, {
         json,
-        human: () => `Restored ${r.files} files of snapshot ${short(r.commit)} to ${r.boxDir}.${r.repos.length ? `\nRepositories rebuilt with their commits: ${r.repos.join(', ')}` : ''}`
+        human: () => `Restored ${r.files} files of snapshot ${short(r.commit)} to ${r.boxDir}.${r.repos.length ? `\nRepositories rebuilt with their commits: ${r.repos.join(', ')}` : ''}${r.external ? '\nThe external agent has its memory and dialogs back.' : ''}`
           + (r.secrets.length ? `\nEnter these secrets again (the files hold keys without values):\n${r.secrets.map((p) => `  ${p}`).join('\n')}` : ''),
       });
     }));

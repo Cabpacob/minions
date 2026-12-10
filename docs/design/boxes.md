@@ -39,8 +39,9 @@ the node, the external agent and Docker.
 
 - The box's root filesystem is read-only. Everything writable is bind-mounted from `box/internal/` (`home`,
   `workspace`, `tmp`), so `box/internal/` is everything inside the container by construction.
-- The external agent keeps its Claude Code state in `box/external/claude` (its `CLAUDE_CONFIG_DIR`). It has no
-  Docker socket and no SSH keys; it manages its box through a fixed set of `minions` commands.
+- The external agent runs on the owner's regular Claude login; a sync copies its memory and dialogs into
+  `box/external`. It has no Docker socket and no SSH keys; it manages its box through a fixed set of `minions`
+  commands.
 - The project's image is `.minions/Dockerfile` in the main repository (`FROM` the minions box image), built by the
   node.
 - Internal agents are plain Claude Code sessions in tmux inside the box. The minions team (coordinator, backlog,
@@ -193,8 +194,15 @@ GitHub and Claude Code, and prints PASS or FAIL per criterion) and negative chec
   *Result (2026-12-10):* in a box with the owner's login three agents ran at once, an agent recalled a word after
   `box down` and `box up`, and `/remote-control` reported an active session. The first-run prompts (trust, bypass
   warning, the offer of another permission mode) are answered by the seeded settings.
-- **2.8 External agent:** `minions agent external`. *Check:* a second start attaches to the same session; `git push`
-  and reading an SSH key fail from inside it; Remote Control connects.
+- **2.8 Done: external agent:** `minions agent external`. It runs on the owner's regular Claude login, in Claude
+  Code's sandbox, with `--setting-sources user` so that settings files inside the repository, which internal agents
+  can change, are not read. A sync copies its memory and dialogs from the Claude config directory into
+  `box/external`. *Check:* a second start attaches to the same session; `git push` and reading an SSH key fail from
+  inside it; Remote Control connects. *Result (2026-12-10):* live, a second start found the first; the agent's
+  `git push` and `docker ps` were denied, `~/.ssh` was hidden, a write outside the checkout failed and one inside
+  worked; its box commands ran through the fixed path of `minions`; `/remote-control` reported an active session;
+  its two dialogs reached the snapshot. A PATH entry for `minions` did not reach the agent's shell, hence the
+  fixed path.
 - **2.9 Hooks the agent cannot turn off:** no `git push`, masking of tool output where Claude Code allows it, a sync
   at the end of a session, a secret check before a commit. *Check:* the hook still fires after the agent edits its
   own settings; a secret printed by a command is masked in the transcript.

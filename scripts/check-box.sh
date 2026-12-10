@@ -26,6 +26,7 @@ fail() { echo "FAIL  $1"; FAILED=1; }
 check() { if eval "$2" >/dev/null 2>&1; then pass "$1"; else fail "$1"; fi; }
 in_box() { docker exec "$NAME" "$@"; }
 cleanup() {
+  tmux -L "minions-ext-${ID:0:8}" kill-server >/dev/null 2>&1
   if [ "$KEEP" = 1 ]; then
     echo "kept: container $NAME, box $BOX"
     echo "  attach:  docker exec -it $NAME tmux -L agents attach -t =agent-1"
@@ -79,6 +80,12 @@ check "agent-1 runs Claude Code in the project clone" "in_box tmux -L agents has
 check "its screen is drawn" "[ \$(in_box tmux -L agents capture-pane -p -t '=agent-1:' | tr -d '[:space:]' | wc -c) -gt 40 ]"
 check "agent stop ends only that session" "$CLI agent stop docs && $CLI agent list | grep -q '^docs  stopped' && $CLI agent list | grep -q '^agent-1  running'"
 
+# The external agent: one Claude Code session on this machine, in the checkout.
+check "agent external starts the external agent" "$CLI agent external --no-attach | grep -q 'external: started'"
+check "a second start finds it running" "$CLI agent external --no-attach | grep -q 'already running' && tmux -L minions-ext-${ID:0:8} has-session -t =external"
+check "its settings keep it sandboxed, without git push" "grep -q '\"failIfUnavailable\": true' $MINIONS_HOME/projects/$ID/external-settings.json && grep -q 'Bash(git push \\*)' $MINIONS_HOME/projects/$ID/external-settings.json"
+check "agent external --stop ends it" "$CLI agent external --stop | grep -q 'external: stopped' && ! tmux -L minions-ext-${ID:0:8} has-session -t =external"
+
 # Docker itself adds /usr/sbin/docker-init for --init; nothing else may differ from the image.
 check "nothing was written outside the mounts (docker diff is empty)" "[ -z \"\$(docker diff $NAME | grep -vxE 'C /usr|C /usr/sbin|A /usr/sbin/docker-init')\" ]"
 
@@ -88,7 +95,7 @@ printf 'FROM minions-box\nRUN echo project > /opt/project-marker\n' > "$REPO/.mi
 check "box up builds the project Dockerfile and replaces the container" "$CLI box up | grep -q ': started on minions-box-${ID:0:8}:'"
 check "the project's layer is in the container" "[ \"\$(in_box cat /opt/project-marker)\" = project ]"
 check "files in the box survived the new container" "[ \"\$(in_box cat /home/agent/a /workspace/b)\" = \"\$(printf 'a\nb')\" ]"
-check "the agents are listed as stopped after the new container" "[ \"\$($CLI agent list | grep -c stopped)\" = 2 ]"
+check "the agents are listed as stopped after the new container" "[ \"\$($CLI agent list | grep -v ^external | grep -c stopped)\" = 2 ]"
 check "agent start brings agent-1 back" "$CLI agent start agent-1 | grep -q 'agent-1: started' && in_box tmux -L agents has-session -t =agent-1"
 
 # Commits made inside the box reach the data repository (kept local here: no GitHub in this check) and come back.

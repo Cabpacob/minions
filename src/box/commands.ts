@@ -10,6 +10,7 @@ import { projectForPath } from '../host/registry.js';
 import { agentList, agentNew, agentStart, agentStop, attachArgs } from './agents.js';
 import { boxDown, boxGit, boxState, boxUp, containerName } from './box.js';
 import { boxPull, boxPush } from './exchange.js';
+import { externalAttachArgs, externalRunning, externalStart, externalStop } from './external.js';
 
 export function register(program: Command): void {
   const box = program.command('box')
@@ -88,13 +89,13 @@ export function register(program: Command): void {
     }));
 
   agent.command('list')
-    .description('List the project\'s agents and whether each one runs')
+    .description('List the external agent and the internal agents, and whether each one runs')
     .action(action(async (_o: unknown, cmd: Command) => {
       requireMode('host');
       const { json } = globalOpts(cmd);
       const ref = await projectForPath(process.cwd());
-      const r = await agentList(ref.projectId);
-      emit(r, { json, human: () => (r.length ? r.map((a) => `${a.name}  ${a.running ? 'running' : 'stopped'}  ${a.cwd}`).join('\n') : 'No agents. Create one with `minions agent new`.') });
+      const r = { external: { running: await externalRunning(ref.projectId), cwd: ref.repoPath }, internal: await agentList(ref.projectId) };
+      emit(r, { json, human: () => [`external  ${r.external.running ? 'running' : 'stopped'}  ${r.external.cwd}`, ...r.internal.map((a) => `${a.name}  ${a.running ? 'running' : 'stopped'}  ${a.cwd}`)].join('\n') });
     }));
 
   agent.command('start <name>')
@@ -114,6 +115,28 @@ export function register(program: Command): void {
       const ref = await projectForPath(process.cwd());
       await agentStart(ref.projectId, name);
       const [code] = await once(spawn('docker', attachArgs(ref.projectId, name), { stdio: 'inherit' }), 'close');
+      process.exitCode = typeof code === 'number' ? code : 1;
+    }));
+
+  agent.command('external')
+    .description('Open the project\'s one external agent: Claude Code in this checkout on the host, sandboxed, without keys or git push; starts it when it is not running (detach with Ctrl-b d)')
+    .option('--no-attach', 'start it without opening its terminal')
+    .option('--stop', 'stop it')
+    .action(action(async (o: { attach: boolean; stop?: boolean }, cmd: Command) => {
+      requireMode('host');
+      const { json } = globalOpts(cmd);
+      const ref = await projectForPath(process.cwd());
+      if (o.stop) {
+        const r = await externalStop(ref.projectId);
+        emit(r, { json, human: () => `external: ${r.stopped ? 'stopped' : 'was not running'}.` });
+        return;
+      }
+      const r = await externalStart(ref.projectId, ref.repoPath);
+      if (!o.attach || json) {
+        emit(r, { json, human: () => `external: ${r.started ? 'started' : 'already running'}.` });
+        return;
+      }
+      const [code] = await once(spawn('tmux', externalAttachArgs(ref.projectId), { stdio: 'inherit' }), 'close');
       process.exitCode = typeof code === 'number' ? code : 1;
     }));
 

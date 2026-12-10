@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { MinionsError } from '../core/errors.js';
 import { run } from '../core/exec.js';
 import { projectPaths } from '../core/paths.js';
+import { restoreExternal } from './external.js';
 import { restoreRepos } from './repos.js';
 import { secretKind } from './secret-files.js';
 import { BRANCH, ensureDataRepo } from './snapshot.js';
@@ -11,7 +12,7 @@ import { git, lock, type DataDeps } from './sync.js';
 
 const REMOTE = 'refs/remotes/origin/main';
 
-export async function dataRestore(projectId: string, o: DataDeps = {}) {
+export async function dataRestore(projectId: string, o: DataDeps & { repoPath?: string } = {}) {
   const runner = o.runner ?? run;
   const paths = projectPaths(projectId);
   await mkdir(paths.boxDir, { recursive: true, mode: 0o700 });
@@ -50,7 +51,8 @@ export async function dataRestore(projectId: string, o: DataDeps = {}) {
     // A Claude login file without its tokens only confuses Claude Code: without the file it asks to log in.
     for (const p of secrets.filter((x) => x.endsWith('/.credentials.json'))) await rm(join(paths.boxDir, p), { force: true });
     const repos = await restoreRepos(paths.boxDir, paths.dataGitDir, runner);
-    return { commit, files: all.length, secrets, repos, boxDir: paths.boxDir };
+    const external = o.repoPath ? await restoreExternal(paths.boxDir, o.repoPath) : false;
+    return { commit, files: all.length, secrets, repos, external, boxDir: paths.boxDir };
   } finally {
     await unlock();
   }
