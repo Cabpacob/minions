@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events';
 import type { ChildProcess } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { connect, createServer, type AddressInfo, type Server } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -14,7 +14,9 @@ const page = (relay = 'ws://localhost:41234/extension/abc', id = EXTENSION, path
 
 let home: string, slot: string;
 let launched: { profile: string; url: string }[], forwarded: [string, Relay][];
+let clock: number;
 const serve = (profile: string | null = 'Profile 3') => serveRequest(ID, {
+  now: () => (clock += 10_000),
   runner: async () => ({ code: 0, stdout: 'DISPLAY=:7\n', stderr: '' }),
   profile: async () => profile,
   forward: async (id, relay) => { forwarded.push([id, relay]); return 50001; },
@@ -30,6 +32,7 @@ beforeEach(() => {
   slot = join(tmp, 'minions-host-browser.url');
   launched = [];
   forwarded = [];
+  clock = Date.now();
 });
 afterEach(() => { delete process.env.MINIONS_HOME; rmSync(home, { recursive: true, force: true }); });
 
@@ -97,6 +100,49 @@ describe('serveRequest', () => {
     expect(await serve(null)).toBe(false);
     expect(launched).toEqual([]);
     expect(forwarded).toEqual([]);
+  });
+});
+
+describe('what the box puts in the place of a request', () => {
+  it('is never followed or emptied: a directory stays, with everything in it', async () => {
+    await setHostBrowser(ID, true);
+    mkdirSync(slot);
+    writeFileSync(join(slot, 'inside.txt'), 'kept');
+    expect(await serve()).toBe(false);
+    expect(readFileSync(join(slot, 'inside.txt'), 'utf8')).toBe('kept');
+    // Nor a link to a directory outside the box.
+    rmSync(slot, { recursive: true });
+    const outside = join(home, 'outside');
+    mkdirSync(outside);
+    writeFileSync(join(outside, 'precious.txt'), 'kept');
+    symlinkSync(outside, slot);
+    expect(await serve()).toBe(false);
+    expect(readFileSync(join(outside, 'precious.txt'), 'utf8')).toBe('kept');
+    expect(launched).toEqual([]);
+  });
+
+  it('is read only as far as a request can be long', async () => {
+    await setHostBrowser(ID, true);
+    writeFileSync(slot, `${page()}${' '.repeat(9000)}`);
+    expect(await serve()).toBe(false);
+    expect(existsSync(slot)).toBe(false);
+    expect(launched).toEqual([]);
+  });
+
+  it('is served at most once in a few seconds for one box', async () => {
+    await setHostBrowser(ID, true);
+    let at = clock + 60_000;
+    const quick = () => serveRequest(ID, { now: () => at, runner: async () => ({ code: 0, stdout: '', stderr: '' }), profile: async () => 'Default', forward: async () => 50001, launch: (p, url) => { launched.push({ profile: p, url }); }, log: () => undefined });
+    writeFileSync(slot, page());
+    expect(await quick()).toBe(true);
+    at += 500;
+    writeFileSync(slot, page());
+    expect(await quick()).toBe(false);
+    expect(existsSync(slot)).toBe(false);
+    at += 5000;
+    writeFileSync(slot, page());
+    expect(await quick()).toBe(true);
+    expect(launched).toHaveLength(2);
   });
 });
 

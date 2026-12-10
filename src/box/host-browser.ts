@@ -3,7 +3,7 @@
 // the owner's Chrome and carries one local port to the relay inside the box. Only for a project the owner allowed.
 import { spawn, type ChildProcess } from 'node:child_process';
 import { constants } from 'node:fs';
-import { open, readdir, rm, writeFile } from 'node:fs/promises';
+import { open, readdir, rm, unlink, writeFile } from 'node:fs/promises';
 import { createServer, type AddressInfo } from 'node:net';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -18,6 +18,10 @@ export const EXTENSION = 'mmlmfjhmonkocbjadbfplnigmagldckm';
 const SLOT = join('internal', 'tmp', 'minions-host-browser.url');
 const MAX_AGE_MS = 10_000;
 const LISTEN_MS = 60_000;
+const MAX_REQUEST_BYTES = 8192;
+// One page for a box at a time: a box cannot fill the owner's Chrome with tabs or this node with listeners.
+const APART_MS = 3000;
+const served = new Map<string, number>();
 const PIPE = "const s=require('net').connect(+process.argv[2],process.argv[1]);process.stdin.pipe(s);s.pipe(process.stdout);s.on('error',()=>process.exit(1));s.on('close',()=>process.exit(0))";
 
 export interface BrowserDeps {
@@ -26,6 +30,7 @@ export interface BrowserDeps {
   forward?: (projectId: string, relay: Relay) => Promise<number>;
   launch?: (profile: string, url: string, env: NodeJS.ProcessEnv) => void;
   log?: (line: string) => void;
+  now?: () => number;
 }
 
 const marker = (projectId: string) => join(projectPaths(projectId).dir, 'host-browser');
@@ -91,16 +96,20 @@ function launchChrome(profile: string, url: string, env: NodeJS.ProcessEnv): voi
   spawn('google-chrome', [`--profile-directory=${profile}`, url], { stdio: 'ignore', detached: true, env }).on('error', () => undefined).unref();
 }
 
-// The request file is written by the box: it is opened without following a link, and never waited for.
+// The request file is written by the box, so nothing about it is trusted: it is opened without following a link
+// and without waiting, only a regular file is read, and only its first bytes. The one thing ever removed is that
+// name itself, with unlink: a directory or a link the box puts there instead is left where it is.
 async function take(projectId: string): Promise<string | null> {
   const file = join(projectPaths(projectId).boxDir, SLOT);
   const fh = await open(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK).catch(() => null);
   if (!fh) return null;
   try {
     const st = await fh.stat();
-    await rm(file, { recursive: true, force: true });
-    if (!st.isFile() || st.size > 8192 || Date.now() - st.mtimeMs > MAX_AGE_MS) return null;
-    return await fh.readFile('utf8');
+    if (!st.isFile()) return null;
+    await unlink(file).catch(() => undefined);
+    if (Date.now() - st.mtimeMs > MAX_AGE_MS) return null;
+    const { bytesRead, buffer } = await fh.read(Buffer.alloc(MAX_REQUEST_BYTES + 1), 0, MAX_REQUEST_BYTES + 1, 0);
+    return bytesRead > MAX_REQUEST_BYTES ? null : buffer.subarray(0, bytesRead).toString('utf8');
   } finally {
     await fh.close();
   }
@@ -110,6 +119,9 @@ async function take(projectId: string): Promise<string | null> {
 export async function serveRequest(projectId: string, o: BrowserDeps = {}): Promise<boolean> {
   const text = await take(projectId);
   if (text === null || !(await hostBrowserEnabled(projectId))) return false;
+  const now = (o.now ?? Date.now)();
+  if (now - (served.get(projectId) ?? 0) < APART_MS) return false;
+  served.set(projectId, now);
   const log = o.log ?? ((line: string) => process.stderr.write(`minions node: host browser: ${line}\n`));
   const page = connectPage(text);
   if (!page) { log('a box asked for a page that is not the connect page of the Playwright extension; ignored.'); return false; }
