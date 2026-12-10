@@ -92,6 +92,27 @@ the node, the external agent and Docker.
   (node-pty); the browser renders it with xterm.js.
 - The node serves the UI on 127.0.0.1 only.
 
+## Host browser
+
+Some work needs the owner's real Chrome: a search engine that refuses a headless browser, a site the owner is
+signed in to. An agent in a box reaches it through the Playwright extension ("Playwright MCP Bridge"), and only
+when the owner turned this on for the project on the host (`minions box browser on`; the setting is kept outside
+the box and is not part of the data repository, so every machine decides for itself).
+
+- In the box, `playwright-mcp --extension --executable-path /usr/local/bin/minions-host-browser` starts a relay on
+  a port of the box and asks its "browser" to open the extension's connect page. That stand-in writes the page's
+  address to a request file in the box's `/tmp`.
+- The node reads the request (a regular file, opened without following a link), and opens the page in the Chrome
+  profile that has the extension, when the address is exactly the connect page of that extension with a relay on
+  loopback. Any other address is ignored.
+- The box keeps its own network. The node listens on a free port of 127.0.0.1 for one minute, carries connections
+  to the relay inside the box through `docker exec`, and puts this port into the page's address.
+- With the extension's token in the box (`PLAYWRIGHT_MCP_EXTENSION_TOKEN`) the extension connects without asking;
+  without it, the owner confirms each connection in Chrome.
+
+An agent that may use the owner's Chrome acts on websites as the owner. That is the purpose, and the reason for
+the switch.
+
 ## Other machines in the network
 
 - Each node has a self-signed certificate; its fingerprint is the machine's id. Nodes talk mutual TLS with pinned

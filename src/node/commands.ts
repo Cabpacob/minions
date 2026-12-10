@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import type { Command } from 'commander';
 import { action, globalOpts, requireMode } from '../core/cli-helpers.js';
 import { MinionsError } from '../core/errors.js';
+import { startHostBrowser } from '../box/host-browser.js';
 import { readJsonIfExists } from '../core/fsutil.js';
 import { emit } from '../core/output.js';
 import { newLoginCode, nodeInfoPath, startNode } from './server.js';
@@ -29,9 +30,11 @@ export function register(program: Command): void {
       if (other) throw new MinionsError('CONFLICT', `The node already runs (pid ${other.pid}, port ${other.port}).`, 'Open it with `minions ui`.');
       const handle = await startNode(o.port ? { port: Number(o.port) } : {});
       const stopLoop = startSyncLoop();
+      const stopBrowser = startHostBrowser();
       process.stderr.write(`minions node: http://127.0.0.1:${handle.port} (sign in with \`minions ui\`)\n`);
       await new Promise<void>((resolve) => { for (const s of ['SIGINT', 'SIGTERM'] as const) process.once(s, () => resolve()); });
       stopLoop();
+      stopBrowser();
       await handle.close();
     }));
 

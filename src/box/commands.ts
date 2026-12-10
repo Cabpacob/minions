@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import type { Command } from 'commander';
 import { action, globalOpts, requireMode } from '../core/cli-helpers.js';
+import { MinionsError } from '../core/errors.js';
 import { emit } from '../core/output.js';
 import { projectPaths } from '../core/paths.js';
 import { dataSync } from '../data/sync.js';
@@ -11,6 +12,7 @@ import { agentList, agentNew, agentStart, agentStop, attachArgs } from './agents
 import { boxDown, boxGit, boxState, boxUp, containerName } from './box.js';
 import { boxPull, boxPush } from './exchange.js';
 import { externalAttachArgs, externalRunning, externalStart, externalStop } from './external.js';
+import { hostBrowserEnabled, setHostBrowser } from './host-browser.js';
 
 export function register(program: Command): void {
   const box = program.command('box')
@@ -53,6 +55,18 @@ export function register(program: Command): void {
       const s = await boxState(ref.projectId);
       const r = { name: containerName(ref.projectId), state: s ? (s.running ? 'running' : 'stopped') : 'missing', image: s?.image ?? null, boxDir: projectPaths(ref.projectId).boxDir };
       emit(r, { json, human: () => `${r.name}: ${r.state}${r.image ? ` on ${r.image}` : ''}\nBox: ${r.boxDir}` });
+    }));
+
+  box.command('browser [state]')
+    .description('Let the agents of this box use your Chrome through the Playwright extension (`on`), stop that (`off`), or show the setting')
+    .action(action(async (state: string | undefined, _o: unknown, cmd: Command) => {
+      requireMode('host');
+      const { json } = globalOpts(cmd);
+      const ref = await projectForPath(process.cwd());
+      if (state !== undefined && state !== 'on' && state !== 'off') throw new MinionsError('PRECONDITION', `'${state}' is neither on nor off.`);
+      if (state) await setHostBrowser(ref.projectId, state === 'on');
+      const on = await hostBrowserEnabled(ref.projectId);
+      emit({ hostBrowser: on }, { json, human: () => (on ? 'The agents of this box may connect to your Chrome through the Playwright extension.' : 'The agents of this box cannot reach your Chrome.') });
     }));
 
   box.command('pull')

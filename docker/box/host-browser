@@ -1,0 +1,9 @@
+#!/bin/sh
+# A stand-in browser for `playwright-mcp --extension --executable-path`: hands the page to open (its last
+# argument) to the node on the host, which opens it in the owner's Chrome when the owner allowed that
+# (`minions box browser on`, on the host).
+slot=/tmp/minions-host-browser.url
+for page; do :; done
+n=0
+while [ -e "$slot" ] && [ "$n" -lt 20 ]; do sleep 0.1; n=$((n + 1)); done
+tmp=$(mktemp /tmp/minions-host-browser.XXXXXX) && printf '%s\n' "$page" > "$tmp" && mv -f "$tmp" "$slot"
