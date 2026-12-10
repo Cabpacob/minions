@@ -45,6 +45,11 @@ the node, the external agent and Docker.
   node.
 - The minions team (coordinator, backlog, headless workers) keeps working inside the box. The coordinator and the
   agents the owner creates are interactive internal agents; headless workers are shown as read-only logs.
+- **Claude authentication.** Interactive agents (the coordinator, the owner's internal agents, the external agent)
+  run on a full `/login`: one per box, kept in the box and never in git. The owner uses Remote Control on them at
+  times, and a long-lived token (`claude setup-token`, `CLAUDE_CODE_OAUTH_TOKEN`) cannot do that: it is limited to
+  inference, and when the variable is set it wins over the box's login. So that token goes only to the headless
+  workers of the minions team, which need one because each runs in a fresh config directory.
 
 ## Data repository
 
@@ -170,9 +175,9 @@ GitHub and Claude Code, and prints PASS or FAIL per criterion) and negative chec
 - **2.6 The minions team inside** (when 0.2 passed). *Check:* the coordinator makes a small change and the commit
   reaches the host.
 - **2.7 Internal agents:** `minions agent new|list|attach|stop`. *Check:* three agents run at once; each dialog
-  continues with `--resume` after a box restart.
+  continues with `--resume` after a box restart; Remote Control connects from an internal agent.
 - **2.8 External agent:** `minions agent external`. *Check:* a second start attaches to the same session; `git push`
-  and reading an SSH key fail from inside it.
+  and reading an SSH key fail from inside it; Remote Control connects.
 - **2.9 Hooks the agent cannot turn off:** no `git push`, masking of tool output where Claude Code allows it, a sync
   at the end of a session, a secret check before a commit. *Check:* the hook still fires after the agent edits its
   own settings; a secret printed by a command is masked in the transcript.
