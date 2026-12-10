@@ -4,11 +4,21 @@ import { Terminal } from '@xterm/xterm';
 
 interface Agent { name: string; running: boolean; cwd: string }
 interface Project {
-  projectId: string; name: string; path: string; box: 'running' | 'stopped' | 'down' | 'none';
+  projectId: string; name: string; path: string; box: 'running' | 'stopped' | 'down' | 'none' | 'unreachable';
   lastSync: string | null; syncError: string | null; external: boolean; agents: Agent[]; data: boolean;
+  /** Set for a project of another machine: that machine's fingerprint and name. */
+  peer?: string; machine?: string;
 }
-interface Listing { projects: Project[]; templates: string[]; home: string }
-interface Tab { key: string; projectId: string; agent: string; title: string; pane: HTMLElement; term: Terminal; fit: FitAddon; ws: WebSocket | null }
+interface Listing { projects: Project[]; templates: string[]; home: string; waiting?: number }
+interface Tab { key: string; projectId: string; peer: string | undefined; agent: string; title: string; pane: HTMLElement; term: Terminal; fit: FitAddon; ws: WebSocket | null }
+interface Machines {
+  name: string; lan: { on: boolean; port: number }; waiting: { fingerprint: string; name: string }[];
+  machines: { fingerprint: string; name: string; accepted: boolean; address: string | null; projects: Record<string, string> }[];
+}
+
+// A project of another machine is reached through this machine's node.
+const at = (p: Project) => (p.peer ? `peers/${p.peer}/projects/${p.projectId}` : `projects/${p.projectId}`);
+const keyOf = (p: Project) => `${p.peer ?? 'here'}/${p.projectId}`;
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
 const el = <K extends keyof HTMLElementTagNameMap>(tag: K, props: Partial<HTMLElementTagNameMap[K]> & { class?: string } = {}, ...children: (Node | string)[]) => {
@@ -53,31 +63,35 @@ function agentRow(p: Project, name: string, running: boolean, where: string, sto
   const open = el('button', { class: 'agent', title: `Open the terminal of ${name}`, onclick: () => openTab(p, name) },
     el('span', { class: `lamp${running ? ' on' : ''}` }), el('span', { class: 'name' }, name), el('span', { class: 'where' }, where));
   const row = el('div', { class: 'row' }, open);
-  if (running && stop) row.append(el('button', { class: 'stop', title: `Stop ${name}`, onclick: () => act(`${p.projectId}/${name}`, stop) }, 'stop'));
+  if (running && stop) row.append(el('button', { class: 'stop', title: `Stop ${name}`, onclick: () => act(`${keyOf(p)}/${name}`, stop) }, 'stop'));
   return row;
 }
 
 function projectBlock(p: Project): HTMLElement {
-  const id = p.projectId;
+  const id = keyOf(p);
   const working = busy.has(id);
+  if (p.box === 'unreachable') {
+    return el('section', { class: 'project' }, el('h2', {}, el('span', {}, p.name), el('span', { class: 'sync fault' }, `${p.machine} ${p.syncError}`)),
+      el('div', { class: 'box none' }, el('div', { class: 'inside' }, el('p', { class: 'hint' }, `This project is on ${p.machine}. Check there that its node runs and lets machines connect, and under Machines that this machine is still paired.`))));
+  }
   const sync = el('span', { class: `sync${p.syncError ? ' fault' : ''}`, title: p.syncError ?? '' }, !p.data ? 'no data repository' : p.syncError ? 'save failed' : ago(p.lastSync));
   const up = p.box === 'running';
   const controls = el('div', { class: 'controls' },
-    up ? el('button', { disabled: working, onclick: () => act(id, () => call('POST', `projects/${id}/box/down`)) }, 'Stop box')
-      : el('button', { disabled: working, onclick: () => act(id, () => call('POST', `projects/${id}/box/up`)) }, 'Start box'),
-    el('button', { disabled: working, title: 'Build the image again and start a fresh container', onclick: () => act(id, () => call('POST', `projects/${id}/box/rebuild`)) }, 'Rebuild'),
-    el('button', { disabled: working || !p.data, title: 'Save the box to the data repository now', onclick: () => act(id, () => call('POST', `projects/${id}/sync`)) }, 'Save now'));
+    up ? el('button', { disabled: working, onclick: () => act(id, () => call('POST', `${at(p)}/box/down`)) }, 'Stop box')
+      : el('button', { disabled: working, onclick: () => act(id, () => call('POST', `${at(p)}/box/up`)) }, 'Start box'),
+    el('button', { disabled: working, title: 'Build the image again and start a fresh container', onclick: () => act(id, () => call('POST', `${at(p)}/box/rebuild`)) }, 'Rebuild'),
+    el('button', { disabled: working || !p.data, title: 'Save the box to the data repository now', onclick: () => act(id, () => call('POST', `${at(p)}/sync`)) }, 'Save now'));
   const inside = el('div', { class: 'inside' });
   if (up) {
-    for (const a of p.agents) inside.append(agentRow(p, a.name, a.running, '', () => call('POST', `projects/${id}/agents/${a.name}/stop`)));
-    inside.append(el('button', { class: 'agent new-agent', disabled: working, onclick: () => act(id, async () => { const r = await call<{ name: string }>('POST', `projects/${id}/agents`, {}); openTab(p, r.name); }) }, '+ New agent'));
+    for (const a of p.agents) inside.append(agentRow(p, a.name, a.running, '', () => call('POST', `${at(p)}/agents/${a.name}/stop`)));
+    inside.append(el('button', { class: 'agent new-agent', disabled: working, onclick: () => act(id, async () => { const r = await call<{ name: string }>('POST', `${at(p)}/agents`, {}); openTab(p, r.name); }) }, '+ New agent'));
   } else {
     inside.append(el('p', { class: 'hint' }, p.agents.length ? `${p.agents.length} agent${p.agents.length > 1 ? 's' : ''} wait for the box to start.` : 'Start the box to create agents in it.'));
   }
   const state = working ? 'working…' : up ? 'box runs' : p.box === 'stopped' ? 'box stopped' : 'box is down';
   return el('section', { class: `project${working ? ' busy' : ''}` },
     el('h2', {}, el('span', { title: p.path }, p.name), sync),
-    el('div', { class: 'external' }, agentRow(p, 'external', p.external, 'on this machine', () => call('POST', `projects/${id}/external/stop`))),
+    el('div', { class: 'external' }, agentRow(p, 'external', p.external, p.machine ? `on ${p.machine}` : 'on this machine', () => call('POST', `${at(p)}/external/stop`))),
     el('div', { class: 'tether' }),
     el('div', { class: `box ${p.box}` }, el('header', {}, el('span', { class: 'state' }, state), controls), inside));
 }
@@ -89,6 +103,7 @@ function render(): void {
   $('tabs').replaceChildren(...tabs.map((t) => el('div', { class: `tab${t === active ? ' active' : ''}` },
     el('button', { onclick: () => show(t) }, t.title), el('button', { class: 'close', title: 'Close this terminal (the agent keeps running)', onclick: () => closeTab(t) }, '×'))));
   $('empty').style.display = tabs.length ? 'none' : '';
+  $('machines').textContent = listing.waiting ? `Machines (${listing.waiting} waiting)` : 'Machines';
 }
 
 async function refresh(): Promise<void> {
@@ -98,7 +113,7 @@ async function refresh(): Promise<void> {
 
 function connect(t: Tab): void {
   t.pane.querySelector('.lost')?.remove();
-  const ws = new WebSocket(`ws://${location.host}/api/term?project=${encodeURIComponent(t.projectId)}&agent=${encodeURIComponent(t.agent)}&cols=${t.term.cols}&rows=${t.term.rows}`);
+  const ws = new WebSocket(`ws://${location.host}/api/term?project=${encodeURIComponent(t.projectId)}&agent=${encodeURIComponent(t.agent)}&cols=${t.term.cols}&rows=${t.term.rows}${t.peer ? `&peer=${t.peer}` : ''}`);
   ws.binaryType = 'arraybuffer';
   ws.onmessage = (e) => t.term.write(typeof e.data === 'string' ? e.data : new Uint8Array(e.data as ArrayBuffer));
   ws.onopen = () => { void refresh(); };
@@ -113,7 +128,7 @@ function connect(t: Tab): void {
 const send = (t: Tab, message: object) => { if (t.ws?.readyState === WebSocket.OPEN) t.ws.send(JSON.stringify(message)); };
 
 function openTab(p: Project, agent: string): void {
-  const key = `${p.projectId}/${agent}`;
+  const key = `${keyOf(p)}/${agent}`;
   const existing = tabs.find((t) => t.key === key);
   if (existing) return show(existing);
   const pane = el('div', { class: 'terminal-pane' });
@@ -122,7 +137,7 @@ function openTab(p: Project, agent: string): void {
   const fit = new FitAddon();
   term.loadAddon(fit);
   term.open(pane);
-  const t: Tab = { key, projectId: p.projectId, agent, title: `${p.name} / ${agent}`, pane, term, fit, ws: null };
+  const t: Tab = { key, projectId: p.projectId, peer: p.peer, agent, title: `${p.name} / ${agent}`, pane, term, fit, ws: null };
   term.onData((data) => send(t, { type: 'input', data }));
   term.onResize(({ cols, rows }) => send(t, { type: 'resize', cols, rows }));
   // Shift+Enter is a new line in Claude Code, not "send": pass it on as Alt+Enter, which every terminal can say.
@@ -178,6 +193,7 @@ function projectDialog(kind: 'new' | 'add'): void {
   } else {
     const target = el('input', { type: 'text', required: true, placeholder: 'owner/name, a GitHub URL, or a folder' });
     fields.push(field('Project', target), field('Folder for the clone (or the folder the project is in)', parent));
+    fields.push(el('p', { class: 'quiet' }, 'A project that stays on another machine of your network is added under ', el('button', { type: 'button', class: 'link', onclick: () => { dialog.close(); void machinesDialog(); } }, 'Machines'), '.'));
     payload = () => ({ target: target.value.trim(), parent: parent.value.trim() });
   }
   const form = el('form', { method: 'dialog' }, el('h2', {}, kind === 'new' ? 'New project' : 'Add project'), ...fields, error,
@@ -197,6 +213,77 @@ function projectDialog(kind: 'new' | 'add'): void {
   dialog.showModal();
 }
 
+// This machine and the others: who may connect, typing a code, and which projects of another machine are shown here.
+async function machinesDialog(): Promise<void> {
+  const dialog = $<HTMLDialogElement>('dialog');
+  const body = el('div');
+  const error = el('p', { class: 'error' });
+  let pairing: { id: string; token: string; address: string } | null = null;
+  let drawn = '';
+  const run = async (fn: () => Promise<unknown>) => {
+    error.textContent = '';
+    try { await fn(); } catch (e) { error.textContent = (e as Error).message; }
+    await draw(true);
+  };
+  const line = (...children: (Node | string)[]) => el('div', { class: 'line' }, ...children);
+
+  async function draw(force = false): Promise<void> {
+    const m = await call<Machines>('GET', 'machines');
+    const typing = [...body.querySelectorAll('input')].some((i) => i.value);
+    const state = JSON.stringify([m, pairing]);
+    if (!force && (state === drawn || typing)) return;
+    drawn = state;
+    const parts: HTMLElement[] = [el('section', {}, el('h3', {}, `This machine is ${m.name}`),
+      el('p', { class: 'quiet' }, m.lan.on ? `Other machines can connect to it on port ${m.lan.port}. Each one needs its code typed here once.` : 'Other machines cannot connect to it.'),
+      el('button', { onclick: () => run(() => call('POST', 'machines/lan', { on: !m.lan.on })) }, m.lan.on ? 'Stop letting machines connect' : 'Let machines connect'))];
+    if (m.waiting.length) {
+      const code = el('input', { type: 'text', placeholder: 'the code that machine shows', autocomplete: 'off' });
+      parts.push(el('section', { class: 'asks' }, el('h3', {}, `${m.waiting.map((w) => w.name).join(', ')} asks to connect`),
+        el('p', { class: 'quiet' }, 'With its code typed here, that machine can use the projects of this one: start agents and open their terminals.'),
+        line(code, el('button', { class: 'go', onclick: () => run(() => call('POST', 'machines/accept', { token: code.value })) }, 'Accept'))));
+    }
+    if (pairing) {
+      parts.push(el('section', {}, el('h3', {}, `Type this code on ${pairing.address}`), el('p', { class: 'token' }, pairing.token),
+        el('p', { class: 'quiet' }, 'There: open Machines in its web UI, or run `minions node accept` with the code. It works once, for 10 minutes. Waiting…'),
+        el('button', { onclick: () => { pairing = null; void draw(true); } }, 'Stop waiting')));
+    } else {
+      const address = el('input', { type: 'text', placeholder: 'its name or address in the network', autocomplete: 'off' });
+      parts.push(el('section', {}, el('h3', {}, 'Connect to a machine that holds projects'),
+        line(address, el('button', { onclick: () => run(async () => { pairing = { ...await call<{ id: string; token: string }>('POST', 'machines/pair', { address: address.value.trim() }), address: address.value.trim() }; }) }, 'Connect'))));
+    }
+    for (const x of m.machines) {
+      const rows: HTMLElement[] = [];
+      if (x.address) {
+        const theirs = await call<{ projects: { projectId: string; name: string }[] }>('GET', `machines/${x.fingerprint}/projects`).then((r) => r.projects, () => null);
+        if (!theirs) rows.push(el('p', { class: 'quiet' }, 'It does not answer now.'));
+        for (const r of theirs ?? []) {
+          const shown = r.projectId in x.projects;
+          rows.push(line(el('span', {}, r.name), el('button', { onclick: () => run(() => call('POST', `machines/${x.fingerprint}/projects${shown ? `/${r.projectId}/remove` : ''}`, shown ? {} : { projectId: r.projectId })) }, shown ? 'Hide here' : 'Show here')));
+        }
+      }
+      parts.push(el('section', {}, el('h3', {}, x.name),
+        el('p', { class: 'quiet' }, [x.address ? `Its projects, at ${x.address}:` : '', x.accepted ? 'It may use the projects of this machine.' : ''].filter(Boolean).join(' ')),
+        ...rows, el('button', { onclick: () => run(() => call('POST', `machines/${x.fingerprint}/remove`, {})) }, 'Forget this machine')));
+    }
+    body.replaceChildren(...parts);
+    void refresh();
+  }
+
+  const timer = window.setInterval(() => {
+    void (async () => {
+      if (pairing) {
+        const r = await call<{ paired: boolean }>('POST', `machines/pair/${pairing.id}`, {}).catch((e: Error) => { error.textContent = e.message; return { paired: true }; });
+        if (r.paired) pairing = null;
+      }
+      await draw();
+    })().catch(() => undefined);
+  }, 2000);
+  dialog.onclose = () => { clearInterval(timer); dialog.onclose = null; };
+  dialog.replaceChildren(el('h2', {}, 'Machines'), body, error, el('div', { class: 'buttons' }, el('button', { onclick: () => dialog.close() }, 'Close')));
+  await draw(true);
+  dialog.showModal();
+}
+
 async function start(): Promise<void> {
   const code = /code=([A-Za-z0-9_-]+)/.exec(location.hash)?.[1];
   if (code) {
@@ -205,6 +292,7 @@ async function start(): Promise<void> {
   }
   $('new-project').onclick = () => projectDialog('new');
   $('add-project').onclick = () => projectDialog('add');
+  $('machines').onclick = () => { void machinesDialog().catch((e: Error) => notice(e.message)); };
   addEventListener('resize', () => active?.fit.fit());
   await refresh();
   setInterval(() => { if (!document.hidden && !busy.size) void refresh(); }, 5000);

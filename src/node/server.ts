@@ -13,6 +13,7 @@ import { hostRoot, packageRoot, projectPaths } from '../core/paths.js';
 import { dataStatus, dataSync } from '../data/sync.js';
 import { loadRegistry } from '../host/registry.js';
 import { projectAdd, projectList, projectNew, TEMPLATES } from '../project/project.js';
+import { startLan, type Lan } from './lan.js';
 import { attachTerminal, type TerminalTarget } from './terminal.js';
 
 export const nodeDir = () => join(hostRoot(), 'node');
@@ -25,8 +26,8 @@ const COOKIE = 'minions_session';
 const TYPES: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml' };
 const STATUS: Record<string, number> = { NOT_FOUND: 404, CONFLICT: 409, PRECONDITION: 412, POLICY_DENIED: 403, AUTH_REQUIRED: 401, INVALID_CONFIG: 400 };
 
-export interface NodeHandle { port: number; server: Server; close(): Promise<void> }
-export interface NodeOptions { port?: number; webDir?: string; attach?: typeof attachTerminal }
+export interface NodeHandle { port: number; server: Server; lan: Lan; close(): Promise<void> }
+export interface NodeOptions { port?: number; webDir?: string; attach?: typeof attachTerminal; lanDir?: string }
 
 /** A one-time sign-in code for the browser: a file only this user can write, read once by the node. */
 export async function newLoginCode(): Promise<string> {
@@ -129,25 +130,45 @@ export async function startNode(o: NodeOptions = {}): Promise<NodeHandle> {
   const allowed = (req: IncomingMessage, change: boolean) =>
     hosts().has(req.headers.host ?? '') && (!change || origins().has(req.headers.origin ?? '')) && signedIn(req);
 
+  const fail = (res: ServerResponse, e: unknown) => {
+    const err = e instanceof MinionsError ? e : new MinionsError('INTERNAL', (e as Error).message);
+    send(res, STATUS[err.code] ?? 500, { ok: false, error: { code: err.code, message: err.message, ...(err.hint ? { hint: err.hint } : {}) } });
+  };
+  const { WebSocketServer } = await import('ws');
+  const wss = new WebSocketServer({ noServer: true });
+  const terminal = (ws: import('ws').WebSocket, q: URLSearchParams) => {
+    const target: TerminalTarget = { projectId: q.get('project') ?? '', agent: q.get('agent') ?? '', cols: Number(q.get('cols')) || 120, rows: Number(q.get('rows')) || 40 };
+    void repoPathOf(target.projectId).then((repoPath) => attach(ws, target, repoPath)).catch((e: Error) => { ws.send(`\r\n${e.message}\r\n`); ws.close(); });
+  };
+  const lan = await startLan({ api, body, wss, terminal, ...(o.lanDir ? { dir: o.lanDir } : {}), respond: async (res, run) => { try { send(res, 200, { ok: true, data: await run() }); } catch (e) { fail(res, e); } } });
+
   const server = createServer(async (req, res) => {
     try {
       const url = new URL(req.url ?? '/', 'http://node');
       const method = req.method ?? 'GET';
       if (!hosts().has(req.headers.host ?? '')) return send(res, 403, { ok: false, error: { code: 'POLICY_DENIED', message: 'Unknown host.' } });
       if (url.pathname === '/api/login' && method === 'POST') {
-        if (!origins().has(req.headers.origin ?? '') || !(await takeLoginCode((await body(req)).code))) {
+        const input = await body(req);
+        if (!origins().has(req.headers.origin ?? '') || !(await takeLoginCode(input.code))) {
           return send(res, 401, { ok: false, error: { code: 'AUTH_REQUIRED', message: 'This sign-in link is used up or too old.', hint: 'Run `minions ui` for a new one.' } });
         }
         const session = randomBytes(32).toString('base64url');
         for (const [hash, until] of sessions) if (until < Date.now()) sessions.delete(hash);
-        sessions.set(sha256(session), Date.now() + SESSION_TTL_MS);
-        await atomicWrite(sessionsPath(), JSON.stringify(Object.fromEntries(sessions)), { mode: 0o600 });
-        res.setHeader('set-cookie', `${COOKIE}=${session}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${SESSION_TTL_MS / 1000}`);
+        // A command of the CLI signs in for one minute and is not remembered.
+        const ttl = input.brief === true ? 60_000 : SESSION_TTL_MS;
+        sessions.set(sha256(session), Date.now() + ttl);
+        if (ttl === SESSION_TTL_MS) await atomicWrite(sessionsPath(), JSON.stringify(Object.fromEntries([...sessions].filter(([, until]) => until - Date.now() > 60_000))), { mode: 0o600 });
+        res.setHeader('set-cookie', `${COOKIE}=${session}; HttpOnly; SameSite=Strict; Path=/; Max-Age=${ttl / 1000}`);
         return send(res, 200, { ok: true });
       }
       if (url.pathname.startsWith('/api/')) {
         if (!allowed(req, method !== 'GET')) return send(res, 401, { ok: false, error: { code: 'AUTH_REQUIRED', message: 'Not signed in.', hint: 'Run `minions ui` and open the link it prints.' } });
-        return send(res, 200, { ok: true, data: await api(method, url.pathname.split('/').filter(Boolean).slice(1), req) });
+        const path = url.pathname.split('/').filter(Boolean).slice(1);
+        if (path[0] === 'machines' || path[0] === 'peers') return send(res, 200, { ok: true, data: await lan.api(method, path, req) });
+        const data = await api(method, path, req);
+        // The list also has the projects of other machines that were added here, and says when a machine waits to be paired.
+        if (method === 'GET' && path.length === 1 && path[0] === 'projects') Object.assign(data as object, { projects: [...(data as { projects: unknown[] }).projects, ...await lan.projects()], waiting: lan.waiting() });
+        return send(res, 200, { ok: true, data });
       }
       const file = url.pathname === '/' ? 'index.html' : url.pathname.slice(1);
       if (!/^[A-Za-z0-9._-]+$/.test(file) || !TYPES[extname(file)]) return send(res, 404, { ok: false, error: { code: 'NOT_FOUND', message: 'No such page.' } });
@@ -156,20 +177,16 @@ export async function startNode(o: NodeOptions = {}): Promise<NodeHandle> {
       res.writeHead(200, { 'content-type': TYPES[extname(file)]!, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'content-security-policy': "default-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' ws://127.0.0.1:* ws://localhost:*" });
       res.end(data);
     } catch (e) {
-      const err = e instanceof MinionsError ? e : new MinionsError('INTERNAL', (e as Error).message);
-      send(res, STATUS[err.code] ?? 500, { ok: false, error: { code: err.code, message: err.message, ...(err.hint ? { hint: err.hint } : {}) } });
+      fail(res, e);
     }
   });
 
-  const { WebSocketServer } = await import('ws');
-  const wss = new WebSocketServer({ noServer: true });
   server.on('upgrade', (req, socket, head) => {
     const url = new URL(req.url ?? '/', 'http://node');
     if (url.pathname !== '/api/term' || !allowed(req, true)) { socket.destroy(); return; }
     wss.handleUpgrade(req, socket, head, (ws) => {
-      const q = url.searchParams;
-      const target: TerminalTarget = { projectId: q.get('project') ?? '', agent: q.get('agent') ?? '', cols: Number(q.get('cols')) || 120, rows: Number(q.get('rows')) || 40 };
-      void repoPathOf(target.projectId).then((repoPath) => attach(ws, target, repoPath)).catch((e: Error) => { ws.send(`\r\n${e.message}\r\n`); ws.close(); });
+      const peer = url.searchParams.get('peer');
+      if (peer) lan.terminal(ws, peer, url.searchParams); else terminal(ws, url.searchParams);
     });
   });
 
@@ -180,9 +197,10 @@ export async function startNode(o: NodeOptions = {}): Promise<NodeHandle> {
   for (const stale of await readdir(codesDir()).catch(() => [] as string[])) await rm(join(codesDir(), stale), { force: true });
   await writeFile(nodeInfoPath(), `${JSON.stringify({ port, pid: process.pid })}\n`, { mode: 0o600 });
   return {
-    port, server,
+    port, server, lan,
     close: async () => {
       for (const c of wss.clients) c.terminate();
+      await lan.close();
       await new Promise<void>((resolve) => server.close(() => resolve()));
       await rm(nodeInfoPath(), { force: true });
     },

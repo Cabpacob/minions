@@ -9,6 +9,7 @@ import { emit } from '../core/output.js';
 import { dataStatus } from '../data/sync.js';
 import { projectForPath } from '../host/registry.js';
 import { readlineIO } from '../host/wizard.js';
+import { addRemoteProject } from '../node/commands.js';
 import { doctor } from './doctor.js';
 import { projectAdd, projectList, projectNew, projectRemove, TEMPLATES } from './project.js';
 
@@ -50,9 +51,15 @@ export function register(program: Command): void {
     .description('Add an existing project: a folder here, or a GitHub repository (URL or owner/name) that is cloned first. Sets up the private data repository and, on a machine without a box, restores the box it holds')
     .option('--no-restore', 'do not restore the box from the data repository')
     .option('--no-start', 'do not start the box')
-    .action(action(async (target: string, o: { restore: boolean; start: boolean }, cmd: Command) => {
+    .option('--machine <name>', 'show a project of a paired machine here instead: <target> is its name there')
+    .action(action(async (target: string, o: { restore: boolean; start: boolean; machine?: string }, cmd: Command) => {
       requireMode('host');
       const { json } = globalOpts(cmd);
+      if (o.machine) {
+        const shown = await addRemoteProject(o.machine, target);
+        emit(shown, { json, human: () => `${shown.project} of ${shown.machine} is shown in this machine's web UI. It stays on ${shown.machine}; this node only passes your work on.` });
+        return;
+      }
       const r = await projectAdd({ target, parent: process.cwd(), restore: o.restore, start: o.start });
       emit(r, {
         json,

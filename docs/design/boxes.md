@@ -115,13 +115,26 @@ the switch.
 
 ## Other machines in the network
 
-- Each node has a self-signed certificate; its fingerprint is the machine's id. Nodes talk mutual TLS with pinned
-  fingerprints.
-- To add a project of machine B, machine A creates a one-time token (about 80 bits, valid for 10 minutes) and sends B
-  a request carrying HMAC(token, fingerprint A ‖ fingerprint B). The owner types the token on B; B checks the HMAC and
-  trusts A. The binding to both fingerprints stops a man in the middle; the token's length stops guessing.
-- The browser talks only to its own node, which proxies to paired nodes.
+A project stays on the machine that holds its checkout and its box. Another machine of the owner can work with it:
+its browser talks to its own node, and that node passes the work on.
 
+- Each node has an Ed25519 key and a self-signed certificate that does not expire; the certificate's fingerprint is
+  the machine. Nodes talk mutual TLS, and after a pairing each accepts exactly the other's certificate.
+- A node listens for other machines only when its owner turned that on (`minions node lan on`, port 7718). Without
+  a pairing a caller can only ask for one.
+- Pairing: the connecting machine A reads the certificate of B, makes a code (80 bits, shown as 16 characters, valid
+  for 10 minutes) and sends B the value HMAC(code, fingerprint A ‖ fingerprint B). The owner types the code on B.
+  B computes the same value from the code, the certificate A presented and its own: when they match, B lets A use
+  its projects, and answers A's next question with HMAC(code, "confirm" ‖ both fingerprints), which is how A knows
+  that the code was typed on the machine it reached. A machine in the middle shows each side another certificate,
+  so the values differ; the code's length stops guessing; a code works once.
+- The trust has a direction. The machine whose code was typed (A) may use the projects of the machine it was typed
+  on (B): list them, start and stop the box and agents, save, open terminals. It cannot create or add projects
+  there, pair other machines or reach anything else of B's node. B gets nothing on A.
+- A shows a project of B only after the owner added it; requests and terminals for it go from the browser to A's
+  node and from there to B. Either side can forget the other (`minions node unpair`); B then refuses A at once.
+
+## Plan
 ## Plan
 
 A stage is done only when its live check passes. Each step has automated tests (unit, real git, real containers,
@@ -277,9 +290,23 @@ took Shift+Enter as a new line and opened the external agent's terminal.
 
 ### Stage 5. Other machines
 
-Certificates and mutual TLS, pairing by token, proxying. *Check:* two nodes on one machine pair and open a terminal
-through the proxy; a wrong, expired or reused token, a man in the middle, an unpaired and a revoked machine are all
-refused; then the same on two real machines.
+Done, except the check on two real machines:
+
+- **5.1 Identity and pairing** (`src/node/peers.ts`): the certificate is written by the node itself (no openssl);
+  the code, both proofs and the pinned TLS connection.
+- **5.2 Listener, API and proxy** (`src/node/lan.ts`): the TLS listener for paired machines, `/api/machines` for
+  the owner's browser, `/api/peers/<machine>/projects/...` and the terminal WebSocket passed on to the other node.
+- **5.3 Commands and UI:** `minions node lan|machines|pair|accept|unpair`, `minions project add <name> --machine`,
+  and "Machines" in the web UI: letting machines connect, typing a code, connecting to a machine, showing its
+  projects, forgetting it.
+
+*Check:* `test/node/peers.test.ts` (certificate, pinned TLS, a wrong, late and reused code, a machine in the
+middle, a node that cannot prove the code), `test/boxes/lan.test.ts` (two nodes in one process) and
+`scripts/check-lan.sh` live. *Result (2026-12-10):* live, with two nodes and two data roots on one machine, 18
+criteria passed: no listener until asked for, a stranger's certificate and no certificate refused, a wrong and a
+reused code refused, the right code paired, the connecting node started the other's box, created an agent and
+showed its terminal, could not reach the other node's own settings, and was refused at once after `unpair`. In
+headless Chromium the same pairing went through both web UIs. Open: two real machines (addresses, firewall).
 
 ### Stage 6. Publishing to a public repository
 
