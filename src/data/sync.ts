@@ -58,7 +58,7 @@ export async function dataInit(projectId: string, repoPath: string, o: DataDeps 
 
 // Values the host keeps for the project outside the box: provisioned secrets, the credential file store and the
 // GitHub token the sync itself uses.
-async function hostSecrets(projectId: string, runner: Runner): Promise<string[]> {
+export async function hostSecrets(projectId: string, runner: Runner): Promise<string[]> {
   const values: string[] = [];
   for (const dir of [projectPaths(projectId).secretsDir, join(credentialStoreDir(), projectId)]) {
     const names = await readdir(dir, { recursive: true }).catch(() => [] as string[]);

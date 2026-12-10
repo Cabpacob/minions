@@ -10,6 +10,7 @@ import { externalRunning, externalStart, externalStop } from '../box/external.js
 import { MinionsError } from '../core/errors.js';
 import { atomicWrite, exists, readJsonIfExists, sha256 } from '../core/fsutil.js';
 import { hostRoot, packageRoot, projectPaths } from '../core/paths.js';
+import { publish, publishDiff, publishPlan } from '../data/publish.js';
 import { dataStatus, dataSync } from '../data/sync.js';
 import { loadRegistry } from '../host/registry.js';
 import { projectAdd, projectList, projectNew, TEMPLATES } from '../project/project.js';
@@ -98,6 +99,20 @@ async function api(method: string, path: string[], req: IncomingMessage): Promis
   if (path[0] !== 'projects' || !id) throw new MinionsError('NOT_FOUND', 'No such address.');
   const repoPath = await repoPathOf(id);
   if (method === 'GET' && what === 'status') return dataStatus(id);
+  if (what === 'publish') {
+    const q = new URL(req.url ?? '/', 'http://node').searchParams;
+    if (method === 'GET' && name === 'diff') return { text: await publishDiff(id, { base: q.get('base') || null, source: q.get('source') ?? '', path: q.get('path') ?? '' }) };
+    if (method === 'GET' && !name) {
+      // The review is of the box as it is now, not as of its last save.
+      if ((await boxState(id))?.running) await queued(id, () => dataSync(id, { push: false, repoPath, inBox: boxGit(id) })).catch(() => undefined);
+      return publishPlan(id, repoPath, q.get('branch') ? { branch: q.get('branch')! } : {});
+    }
+    if (method === 'POST' && !name) {
+      const b = await body(req);
+      const list = (v: unknown) => (Array.isArray(v) ? v.map(String) : []);
+      return queued(id, () => publish(id, repoPath, { branch: String(b.branch ?? ''), base: typeof b.base === 'string' ? b.base : null, source: String(b.source ?? ''), paths: list(b.paths), notSecret: list(b.notSecret), message: String(b.message ?? '') }));
+    }
+  }
   if (method !== 'POST') throw new MinionsError('NOT_FOUND', 'No such address.');
   if (what === 'box' && name === 'up') return queued(id, () => boxUp(id, repoPath));
   if (what === 'box' && name === 'rebuild') return queued(id, () => boxUp(id, repoPath, { rebuild: true }));

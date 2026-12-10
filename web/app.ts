@@ -8,7 +8,11 @@ interface Project {
   lastSync: string | null; syncError: string | null; external: boolean; agents: Agent[]; data: boolean;
   /** Set for a project of another machine: that machine's fingerprint and name. */
   peer?: string; machine?: string;
+  /** The main repository is public: nothing reaches it until the owner publishes. */
+  publish?: boolean;
 }
+interface PublishFile { path: string; status: 'new' | 'changed' | 'deleted'; kept?: string; suspect?: boolean }
+interface PublishPlan { repository: string; branch: string; branches: string[]; base: string | null; source: string; files: PublishFile[] }
 interface Listing { projects: Project[]; templates: string[]; home: string; waiting?: number }
 interface Tab { key: string; projectId: string; peer: string | undefined; agent: string; title: string; pane: HTMLElement; term: Terminal; fit: FitAddon; ws: WebSocket | null }
 interface Machines {
@@ -81,6 +85,7 @@ function projectBlock(p: Project): HTMLElement {
       : el('button', { disabled: working, onclick: () => act(id, () => call('POST', `${at(p)}/box/up`)) }, 'Start box'),
     el('button', { disabled: working, title: 'Build the image again and start a fresh container', onclick: () => act(id, () => call('POST', `${at(p)}/box/rebuild`)) }, 'Rebuild'),
     el('button', { disabled: working || !p.data, title: 'Save the box to the data repository now', onclick: () => act(id, () => call('POST', `${at(p)}/sync`)) }, 'Save now'));
+  if (p.publish) controls.append(el('button', { disabled: working, title: 'Review what the box has that the public repository does not, and publish what you choose', onclick: () => { void publishDialog(p); } }, 'Publish…'));
   const inside = el('div', { class: 'inside' });
   if (up) {
     for (const a of p.agents) inside.append(agentRow(p, a.name, a.running, '', () => call('POST', `${at(p)}/agents/${a.name}/stop`)));
@@ -211,6 +216,64 @@ function projectDialog(kind: 'new' | 'add'): void {
   };
   dialog.replaceChildren(form);
   dialog.showModal();
+}
+
+// The review of a publication: what the box has that the public repository does not. Nothing is ticked at first.
+async function publishDialog(p: Project, branch?: string): Promise<void> {
+  const dialog = $<HTMLDialogElement>('dialog');
+  const close = el('div', { class: 'buttons' }, el('button', { type: 'button', onclick: () => dialog.close() }, 'Close'));
+  dialog.classList.add('wide');
+  dialog.addEventListener('close', () => dialog.classList.remove('wide'), { once: true });
+  dialog.replaceChildren(el('h2', {}, `Publish ${p.name}`), el('p', { class: 'quiet' }, 'Reading what the box has that the public repository does not…'), close);
+  if (!dialog.open) dialog.showModal();
+  let plan: PublishPlan;
+  try { plan = await call<PublishPlan>('GET', `${at(p)}/publish${branch ? `?branch=${encodeURIComponent(branch)}` : ''}`); } catch (e) {
+    dialog.replaceChildren(el('h2', {}, `Publish ${p.name}`), el('p', { class: 'error' }, (e as Error).message), close);
+    return;
+  }
+  const ticks = new Map<string, HTMLInputElement>(), sure = new Map<string, HTMLInputElement>();
+  const text = el('pre', { class: 'diff' }, 'Pick a file name to read the change.');
+  const read = async (f: PublishFile) => {
+    text.textContent = 'Reading…';
+    text.textContent = await call<{ text: string }>('GET', `${at(p)}/publish/diff?base=${plan.base ?? ''}&source=${plan.source}&path=${encodeURIComponent(f.path)}`).then((r) => r.text || 'Nothing to show as text.', (e: Error) => e.message);
+  };
+  const row = (f: PublishFile) => {
+    const name = el('button', { type: 'button', class: 'link', onclick: () => { void read(f); } }, f.path);
+    if (f.kept) return el('div', { class: 'line' }, el('span', {}, name), el('span', { class: 'quiet' }, `stays private: ${f.kept}`));
+    const tick = el('input', { type: 'checkbox' });
+    ticks.set(f.path, tick);
+    const line = el('div', { class: 'line' }, el('label', { class: 'check' }, tick, el('span', {}, name)), el('span', { class: 'quiet' }, f.status === 'new' ? '' : f.status));
+    if (!f.suspect) return line;
+    const none = el('input', { type: 'checkbox' });
+    sure.set(f.path, none);
+    return el('div', {}, line, el('label', { class: 'check warn' }, none, el('span', {}, 'Something in it looks like a token or a password. I read it: it is none.')));
+  };
+  const added = plan.files.filter((f) => f.status === 'new'), changed = plan.files.filter((f) => f.status !== 'new');
+  const message = el('input', { type: 'text', placeholder: 'what this publication is, in one line', required: true });
+  const error = el('p', { class: 'error' });
+  const go = el('button', { class: 'go', type: 'submit' }, 'Publish the ticked files');
+  const all = el('input', { type: 'checkbox', onchange: () => { for (const f of changed) { const t = ticks.get(f.path); if (t) t.checked = all.checked; } } });
+  const form = el('form', { method: 'dialog' }, el('h2', {}, `Publish ${p.name} to ${plan.repository}`),
+    plan.branches.length > 1 ? field('Branch', el('select', { onchange: (e: Event) => { void publishDialog(p, (e.target as HTMLSelectElement).value); } }, ...plan.branches.map((b) => el('option', { value: b, selected: b === plan.branch }, b)))) : el('p', { class: 'quiet' }, `Branch ${plan.branch}. The repository is public: it gets one commit with exactly the files you tick, as they are shown here.`),
+    ...(plan.files.length ? [] : [el('p', {}, 'The box has nothing that the public repository does not.')]),
+    ...(added.length ? [el('section', {}, el('h3', {}, 'New files: each needs its own tick'), ...added.map(row))] : []),
+    ...(changed.length ? [el('section', {}, el('h3', {}, 'Changes to files that are public already'), el('label', { class: 'check' }, all, el('span', {}, 'all of them')), ...changed.map(row))] : []),
+    text, field('Commit message', message), error,
+    el('div', { class: 'buttons' }, el('button', { type: 'button', onclick: () => dialog.close() }, 'Cancel'), go));
+  form.onchange = () => { error.textContent = ''; };
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    const paths = [...ticks].filter(([, t]) => t.checked).map(([path]) => path);
+    if (!paths.length) { error.textContent = 'Tick at least one file.'; return; }
+    go.disabled = true;
+    error.textContent = '';
+    try {
+      const r = await call<{ published: number; left: number; commit: string }>('POST', `${at(p)}/publish`, { branch: plan.branch, base: plan.base, source: plan.source, paths, notSecret: [...sure].filter(([, t]) => t.checked).map(([path]) => path), message: message.value });
+      dialog.replaceChildren(el('h2', {}, `Published to ${plan.repository}`), el('p', {}, `${r.published} file${r.published === 1 ? '' : 's'} as commit ${r.commit.slice(0, 10)} on ${plan.branch}. ${r.left} stay${r.left === 1 ? 's' : ''} private.`), close);
+      void refresh();
+    } catch (err) { error.textContent = (err as Error).message; go.disabled = false; }
+  };
+  dialog.replaceChildren(form);
 }
 
 // This machine and the others: who may connect, typing a code, and which projects of another machine are shown here.

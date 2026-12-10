@@ -79,8 +79,15 @@ the node, the external agent and Docker.
 
 1. Only the node pushes: the box has no keys; the external agent's sandbox denies `~/.ssh` and `git push`.
 2. Everything goes to the data repository by default.
-3. Publishing to a public main repository is a human-approved diff; each new file is approved on its own; memory,
-   transcripts, `.claude/`, logs and data paths are refused even when approved; the secret check runs again.
+3. A public main repository takes nothing by itself. The owner reviews what the box's branch has that the public
+   branch does not, in the web UI or with `minions box publish`, and ticks what to publish: each new file on its
+   own, the changes to files that are public already as a group. The node then makes one commit on top of the
+   public branch with exactly the ticked files, as they were shown, and pushes it; the branch's own commits stay
+   in the data repository, so a file that was added and removed in between is never published. Never published,
+   whatever is ticked: `.claude/`, `MEMORY.md`, `*.jsonl`, logs, `.env` files, `user-data/`, `private/`, browser
+   snapshots and databases, and any file that holds a secret of the project. A file in which something only looks
+   like a token or a password needs the owner's word, for that file, that it is none. Nothing is published when the
+   public branch got commits since the review.
 4. Masking, as above, before anything is written to git.
 5. Hooks inside the agents (output masking, git hooks) give early feedback; they are not the boundary.
 
@@ -310,10 +317,24 @@ headless Chromium the same pairing went through both web UIs. Open: two real mac
 
 ### Stage 6. Publishing to a public repository
 
-A publish request shows the diff, each new file with its own tick; the approval is signed by a key that only the
-host holds and names the commit and each file's content. *Check:* an unapproved file, a file changed after the
-approval, a refused path, a secret in the diff and a forged approval are all refused; on a temporary public
-repository nothing appears without an approval.
+Done, except the check against a real public repository:
+
+- **6.1 Review and publication** (`src/data/publish.ts`): the plan (what differs, what stays private and why), the
+  text of a change, and the publication as one commit by the owner. The request names the two commits that were
+  reviewed, so the content is fixed by its hashes, not by "the latest".
+- **6.2 Where it is approved:** `minions box publish` asks at a terminal, file by file; the web UI has "Publish…"
+  on a project whose last save said the main repository is public. There is no stored approval that could be
+  forged: the publication is the approved request itself, and only a signed-in browser or a terminal can make it.
+  Agents reach neither: the box has no path to the node, and the external agent's sandbox cannot read the node's
+  directory or push. Each publication is written to `publications.jsonl` in the project's directory on the host.
+
+*Check:* `test/boxes/publish.test.ts`, against a local repository standing in for the public one. *Result
+(2026-12-10):* an unticked file, a refused path, a secret of the project (also with the owner's "it is none"), a
+file that was not in the review, a secret in the message and a private or unknown repository were all refused;
+a look-alike went out only with the owner's word for that file; a review stayed valid when the box moved on and
+published the reviewed content; a public branch that moved stopped the publication; the public repository got
+one commit and none of the box's own. The dialog was driven in headless Chromium with canned answers. Open: the
+same on a temporary public repository on GitHub.
 
 ### Stage 7. Moving
 

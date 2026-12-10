@@ -133,7 +133,9 @@ export async function projectList(o: ProjectDeps = {}) {
     const paths = projectPaths(projectId);
     const state = await boxState(projectId, runner).catch(() => null);
     const last = await readJsonIfExists<SyncRecord>(join(paths.dir, 'minions-sync.json')).catch(() => undefined);
-    out.push({ projectId, name: basename(e.repoPath), path: e.repoPath, box: state ? (state.running ? 'running' : 'stopped') : existsSync(paths.boxDir) ? 'down' : 'none', lastSync: last?.at ?? null, syncError: last?.error?.message ?? null });
+    // A public main repository takes nothing by itself: the last save says so, and the owner publishes by hand.
+    const publish = !!last?.code && !last.code.pushed && /public/.test(last.code.note ?? '');
+    out.push({ projectId, name: basename(e.repoPath), path: e.repoPath, box: state ? (state.running ? 'running' : 'stopped') : existsSync(paths.boxDir) ? 'down' : 'none', lastSync: last?.at ?? null, syncError: last?.error?.message ?? null, publish });
   }
   return out.sort((a, b) => a.name.localeCompare(b.name));
 }

@@ -7,6 +7,7 @@ import { emit } from '../core/output.js';
 import { projectPaths } from '../core/paths.js';
 import { dataSync } from '../data/sync.js';
 import { exists } from '../core/fsutil.js';
+import { registerPublish } from '../data/publish-cli.js';
 import { projectForPath } from '../host/registry.js';
 import { agentList, agentNew, agentStart, agentStop, attachArgs } from './agents.js';
 import { boxDown, boxGit, boxState, boxUp, containerName } from './box.js';
@@ -68,6 +69,8 @@ export function register(program: Command): void {
       const on = await hostBrowserEnabled(ref.projectId);
       emit({ hostBrowser: on }, { json, human: () => (on ? 'The agents of this box may connect to your Chrome through the Playwright extension.' : 'The agents of this box cannot reach your Chrome.') });
     }));
+
+  registerPublish(box);
 
   box.command('pull')
     .description('Fetch the branches of the project clone in the box into this checkout as box/<branch> (nothing else here changes)')

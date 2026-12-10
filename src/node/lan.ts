@@ -105,7 +105,7 @@ export async function startLan(deps: LanDeps): Promise<Lan> {
     const [root, a, b, c, d] = path;
     if (root === 'peers') {
       if (b !== 'projects' || !UUID.test(c ?? '')) throw new MinionsError('NOT_FOUND', 'No such address.');
-      return ask(await peer(a), method, `/api/${path.slice(2).join('/')}`, method === 'GET' ? undefined : await deps.body(req), 30 * 60_000);
+      return ask(await peer(a), method, `/api/${path.slice(2).join('/')}${new URL(req.url ?? '/', 'http://node').search}`, method === 'GET' ? undefined : await deps.body(req), 30 * 60_000);
     }
     if (method === 'GET' && !a) {
       const peers = await loadPeers(dir);
