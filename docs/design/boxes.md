@@ -109,8 +109,14 @@ GitHub and Claude Code, and prints PASS or FAIL per criterion) and negative chec
   continues after a page reload.
 - **0.4 The data sync against GitHub.** A temporary private repository: `init`, `sync`, clone elsewhere. *Check:*
   the content matches; a push aimed at a public repository is refused.
+  *Result (2026-12-10):* passed, 16 criteria of `scripts/check-data.sh`.
 - **0.5 Masking on real data.** A local snapshot of real Claude Code transcripts, never pushed. *Check:* gitleaks and
   a search for the known tokens find nothing; the owner reviews a sample of what was masked without need.
+  *Result (2026-12-10):* `scripts/check-masking.sh` on a real Claude Code directory (about 1,500 files) finds no
+  copy of the machine's tokens. gitleaks 8.30 still reports only dated feature-flag names, commit ids, UUIDs and
+  dummy values. The run found one miss (secret keys with a prefix or in camelCase, such as `peerToken`) and several
+  needless masks (shell references, calls, property chains in minified code); both are fixed and tested. The
+  owner's review of a sample is still open.
 
 ### Stage 1. Data repository
 
