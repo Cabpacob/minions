@@ -31,6 +31,7 @@ export interface Lan {
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const FINGERPRINT = /^[0-9a-f]{64}$/;
+const KNOWN = new Set(['NOT_FOUND', 'CONFLICT', 'PRECONDITION', 'POLICY_DENIED', 'AUTH_REQUIRED', 'INVALID_CONFIG', 'NETWORK_RETRYABLE', 'DOCKER_UNAVAILABLE', 'INTERNAL']);
 const UNPAIRED = () => new MinionsError('AUTH_REQUIRED', 'This machine is not paired with the node.', 'Pair it first: add a project from this machine there and type the code here.');
 
 export async function startLan(deps: LanDeps): Promise<Lan> {
@@ -39,6 +40,16 @@ export async function startLan(deps: LanDeps): Promise<Lan> {
   const pairing = new Pairing(me, Date.now, dir);
   const { WebSocket: Client } = await import('ws');
   let server: Server | null = null;
+  // The open terminals of each paired machine: they end when the machine is forgotten or the listener stops.
+  const terminals = new Map<string, Set<WebSocket>>();
+  const watch = (fingerprint: string, ws: WebSocket) => {
+    const set = terminals.get(fingerprint) ?? new Set<WebSocket>();
+    terminals.set(fingerprint, set.add(ws));
+    ws.on('close', () => set.delete(ws));
+  };
+  const hangUp = (fingerprint?: string) => {
+    for (const [fp, set] of terminals) if (fingerprint === undefined || fp === fingerprint) for (const ws of set) ws.terminate();
+  };
 
   const caller = (req: IncomingMessage) => {
     const raw = (req.socket as TLSSocket).getPeerCertificate(true)?.raw;
@@ -68,11 +79,15 @@ export async function startLan(deps: LanDeps): Promise<Lan> {
   async function listen(port: number): Promise<void> {
     const s = createServer({ key: me.key, cert: me.cert, requestCert: true, rejectUnauthorized: false }, (req, res) => void deps.respond(res, () => fromPeer(req)));
     s.on('upgrade', (req, socket, head) => {
-      const url = new URL(req.url ?? '/', 'https://node');
-      const from = caller(req);
       void (async () => {
+        const url = new URL(req.url ?? '/', 'https://node');
+        const from = caller(req);
         if (url.pathname !== '/api/term' || !from || !(await accepted(from.fingerprint))) { socket.destroy(); return; }
-        deps.wss.handleUpgrade(req, socket, head, (ws) => deps.terminal(ws, url.searchParams));
+        deps.wss.handleUpgrade(req, socket, head, (ws) => {
+          ws.on('error', () => ws.terminate());
+          watch(from.fingerprint, ws);
+          deps.terminal(ws, url.searchParams);
+        });
       })().catch(() => socket.destroy());
     });
     await new Promise<void>((resolve, reject) => { s.once('error', reject); s.listen(port, resolve); });
@@ -81,6 +96,7 @@ export async function startLan(deps: LanDeps): Promise<Lan> {
   const unlisten = async () => {
     const s = server;
     server = null;
+    hangUp();
     if (s) { s.closeAllConnections(); await new Promise<void>((resolve) => s.close(() => resolve())); }
   };
   const port = () => (server ? (server.address() as AddressInfo).port : null);
@@ -98,7 +114,18 @@ export async function startLan(deps: LanDeps): Promise<Lan> {
     const r = await peerFetch(me, p, method, path, body, timeoutMs);
     const j = (r.json ?? {}) as { ok?: boolean; data?: unknown; error?: { code?: string; message?: string; hint?: string } };
     if (j.ok) return j.data;
-    throw new MinionsError((j.error?.code ?? 'INTERNAL') as never, j.error?.message ?? `${p.name} answered HTTP ${r.status}.`, j.error?.hint);
+    // The other node's words are passed on; its error code only when it is one this node knows.
+    const code = typeof j.error?.code === 'string' && KNOWN.has(j.error.code) ? j.error.code : 'INTERNAL';
+    throw new MinionsError(code as never, String(j.error?.message ?? `${p.name} answered HTTP ${r.status}.`).slice(0, 500), typeof j.error?.hint === 'string' ? j.error.hint.slice(0, 500) : undefined);
+  }
+
+  // The projects another machine names, as far as they are well-formed: its ids and agent names end up in addresses
+  // of this node, so anything that is not an id or a plain name is dropped.
+  async function theirs(p: Peer & { address: string }, timeoutMs?: number): Promise<Record<string, unknown>[]> {
+    const data = (await ask(p, 'GET', '/api/projects', undefined, timeoutMs)) as { projects?: unknown } | null;
+    const list = Array.isArray(data?.projects) ? (data.projects as unknown[]) : [];
+    return list.filter((x): x is Record<string, unknown> => !!x && typeof x === 'object' && UUID.test(String((x as { projectId?: unknown }).projectId)))
+      .map((x) => ({ ...x, name: String(x.name ?? '').slice(0, 100), agents: (Array.isArray(x.agents) ? x.agents as { name?: unknown }[] : []).filter((g) => /^[a-z0-9][a-z0-9-]{0,30}$/.test(String(g?.name))) }));
   }
 
   const api: Api = async (method, path, req) => {
@@ -114,7 +141,7 @@ export async function startLan(deps: LanDeps): Promise<Lan> {
         machines: Object.entries(peers).map(([fingerprint, p]) => ({ fingerprint, name: p.name, added: p.added, accepted: !!p.accepted, address: p.address ?? null, projects: p.projects ?? {} })),
       };
     }
-    if (method === 'GET' && b === 'projects' && !c) return ask(await peer(a), 'GET', '/api/projects');
+    if (method === 'GET' && b === 'projects' && !c) return { projects: await theirs(await peer(a)) };
     if (method !== 'POST') throw new MinionsError('NOT_FOUND', 'No such address.');
     const input = await deps.body(req);
     if (a === 'lan') {
@@ -131,15 +158,23 @@ export async function startLan(deps: LanDeps): Promise<Lan> {
       if (!r) throw new MinionsError('PRECONDITION', 'No machine is waiting with this code.', 'Codes work once, for 10 minutes. Start the pairing again on the other machine and type the new code.');
       return r;
     }
-    const peers = await loadPeers(dir);
-    const p = FINGERPRINT.test(a ?? '') ? peers[a!] : undefined;
-    if (!p) throw new MinionsError('NOT_FOUND', 'No such machine.');
-    if (b === 'remove') delete peers[a!];
-    else if (b === 'projects' && !c && p.address) {
+    const known = async () => {
+      const peers = await loadPeers(dir);
+      const p = FINGERPRINT.test(a ?? '') && Object.hasOwn(peers, a!) ? peers[a!] : undefined;
+      if (!p) throw new MinionsError('NOT_FOUND', 'No such machine.');
+      return { peers, p };
+    };
+    let { peers, p } = await known();
+    if (b === 'remove') {
+      delete peers[a!];
+      hangUp(a);
+    } else if (b === 'projects' && !c && p.address) {
       const id = String(input.projectId ?? '');
-      const found = ((await ask(p as Peer & { address: string }, 'GET', '/api/projects')) as { projects: { projectId: string; name: string }[] }).projects.find((x) => x.projectId === id);
+      const found = (await theirs(p as Peer & { address: string })).find((x) => x.projectId === id);
       if (!found) throw new MinionsError('NOT_FOUND', `${p.name} has no such project.`);
-      p.projects = { ...p.projects, [id]: found.name };
+      // The other machine took its time to answer: what is saved is what is known now, not before the question.
+      ({ peers, p } = await known());
+      p.projects = { ...p.projects, [id]: String(found.name) };
     } else if (b === 'projects' && c && d === 'remove') delete p.projects?.[c];
     else throw new MinionsError('NOT_FOUND', 'No such address.');
     await savePeers(peers, dir);
@@ -153,9 +188,8 @@ export async function startLan(deps: LanDeps): Promise<Lan> {
       const added = Object.entries(p.projects ?? {});
       if (!p.address || !added.length) return;
       let why = 'does not answer';
-      const live = await ask(p as Peer & { address: string }, 'GET', '/api/projects', undefined, 4000).then((d) => (d as { projects: Record<string, unknown>[] }).projects,
-        (e: MinionsError) => { if (e.code === 'AUTH_REQUIRED') why = 'no longer accepts this machine'; return null; });
-      for (const [projectId, name] of added) {
+      const live = await theirs(p as Peer & { address: string }, 4000).catch((e: MinionsError) => { if (e.code === 'AUTH_REQUIRED') why = 'no longer accepts this machine'; return null; });
+      for (const [projectId, name] of added.filter(([id]) => UUID.test(id))) {
         const found = live ? live.find((x) => x.projectId === projectId) : undefined;
         if (live && !found) why = 'no longer has this project';
         out.push({ ...(found ?? { projectId, name, path: '', box: 'unreachable', lastSync: null, syncError: why, external: false, agents: [], data: false }), peer: fingerprint, machine: p.name });

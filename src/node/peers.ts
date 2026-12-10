@@ -14,6 +14,7 @@ import { hostRoot } from '../core/paths.js';
 export const PAIR_TTL_MS = 10 * 60_000;
 export const LAN_PORT = 7718;
 const MAX_PENDING = 20;
+const MAX_ANSWER_CHARS = 4 * 1024 * 1024;
 const ALPHABET = '0123456789ABCDEFGHJKMNPQRSTVWXYZ';
 
 export interface Identity { key: string; cert: string; fingerprint: string; name: string }
@@ -123,7 +124,10 @@ export function peerFetch(me: Identity, target: Target, method: string, path: st
       headers: text === undefined ? {} : { 'content-type': 'application/json', 'content-length': Buffer.byteLength(text) } }, (res) => {
       const raw = (res.socket as import('node:tls').TLSSocket).getPeerCertificate(true).raw;
       let data = '';
-      res.setEncoding('utf8').on('data', (d: string) => { data += d; }).on('end', () => {
+      res.setEncoding('utf8').on('data', (d: string) => {
+        data += d;
+        if (data.length > MAX_ANSWER_CHARS) req.destroy(new Error('the answer is too long'));
+      }).on('end', () => {
         let json: unknown = null;
         try { json = JSON.parse(data); } catch { /* not JSON */ }
         resolve({ status: res.statusCode ?? 0, json, cert: raw ? pem('CERTIFICATE', raw) : '' });

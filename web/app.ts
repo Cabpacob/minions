@@ -21,7 +21,8 @@ interface Machines {
 }
 
 // A project of another machine is reached through this machine's node.
-const at = (p: Project) => (p.peer ? `peers/${p.peer}/projects/${p.projectId}` : `projects/${p.projectId}`);
+const part = encodeURIComponent;
+const at = (p: Project) => (p.peer ? `peers/${part(p.peer)}/projects/${part(p.projectId)}` : `projects/${part(p.projectId)}`);
 const keyOf = (p: Project) => `${p.peer ?? 'here'}/${p.projectId}`;
 
 const $ = <T extends HTMLElement>(id: string) => document.getElementById(id) as T;
@@ -98,8 +99,8 @@ function projectBlock(p: Project): HTMLElement {
   if (up) {
     for (const a of p.agents) {
       // The team is stopped through its coordinator, and neither of its two entries is taken off the list here.
-      const stop = a.team && a.name !== 'coordinator' ? null : () => call('POST', `${at(p)}/agents/${a.name}/stop`);
-      inside.append(agentRow(p, a.name, a.running, a.team ? (a.name === 'coordinator' ? 'team' : 'team, log only') : '', stop, a.team ? undefined : () => call('POST', `${at(p)}/agents/${a.name}/remove`)));
+      const stop = a.team && a.name !== 'coordinator' ? null : () => call('POST', `${at(p)}/agents/${part(a.name)}/stop`);
+      inside.append(agentRow(p, a.name, a.running, a.team ? (a.name === 'coordinator' ? 'team' : 'team, log only') : '', stop, a.team ? undefined : () => call('POST', `${at(p)}/agents/${part(a.name)}/remove`)));
     }
     inside.append(el('button', { class: 'agent new-agent', disabled: working, onclick: () => act(id, async () => { const r = await call<{ name: string }>('POST', `${at(p)}/agents`, {}); openTab(p, r.name); }) }, '+ New agent'));
   } else {
@@ -130,7 +131,7 @@ async function refresh(): Promise<void> {
 
 function connect(t: Tab): void {
   t.pane.querySelector('.lost')?.remove();
-  const ws = new WebSocket(`ws://${location.host}/api/term?project=${encodeURIComponent(t.projectId)}&agent=${encodeURIComponent(t.agent)}&cols=${t.term.cols}&rows=${t.term.rows}${t.peer ? `&peer=${t.peer}` : ''}`);
+  const ws = new WebSocket(`ws://${location.host}/api/term?project=${encodeURIComponent(t.projectId)}&agent=${encodeURIComponent(t.agent)}&cols=${t.term.cols}&rows=${t.term.rows}${t.peer ? `&peer=${part(t.peer)}` : ''}`);
   ws.binaryType = 'arraybuffer';
   ws.onmessage = (e) => t.term.write(typeof e.data === 'string' ? e.data : new Uint8Array(e.data as ArrayBuffer));
   ws.onopen = () => { void refresh(); };
@@ -247,7 +248,7 @@ async function publishDialog(p: Project, branch?: string): Promise<void> {
   const text = el('pre', { class: 'diff' }, 'Pick a file name to read the change.');
   const read = async (f: PublishFile) => {
     text.textContent = 'Reading…';
-    text.textContent = await call<{ text: string }>('GET', `${at(p)}/publish/diff?base=${plan.base ?? ''}&source=${plan.source}&path=${encodeURIComponent(f.path)}`).then((r) => r.text || 'Nothing to show as text.', (e: Error) => e.message);
+    text.textContent = await call<{ text: string }>('GET', `${at(p)}/publish/diff?base=${part(plan.base ?? '')}&source=${part(plan.source)}&path=${part(f.path)}`).then((r) => r.text || 'Nothing to show as text.', (e: Error) => e.message);
   };
   const row = (f: PublishFile) => {
     const name = el('button', { type: 'button', class: 'link', onclick: () => { void read(f); } }, f.path);
@@ -329,16 +330,16 @@ async function machinesDialog(): Promise<void> {
     for (const x of m.machines) {
       const rows: HTMLElement[] = [];
       if (x.address) {
-        const theirs = await call<{ projects: { projectId: string; name: string }[] }>('GET', `machines/${x.fingerprint}/projects`).then((r) => r.projects, () => null);
+        const theirs = await call<{ projects: { projectId: string; name: string }[] }>('GET', `machines/${part(x.fingerprint)}/projects`).then((r) => r.projects, () => null);
         if (!theirs) rows.push(el('p', { class: 'quiet' }, 'It does not answer now.'));
         for (const r of theirs ?? []) {
           const shown = r.projectId in x.projects;
-          rows.push(line(el('span', {}, r.name), el('button', { onclick: () => run(() => call('POST', `machines/${x.fingerprint}/projects${shown ? `/${r.projectId}/remove` : ''}`, shown ? {} : { projectId: r.projectId })) }, shown ? 'Hide here' : 'Show here')));
+          rows.push(line(el('span', {}, r.name), el('button', { onclick: () => run(() => call('POST', `machines/${part(x.fingerprint)}/projects${shown ? `/${part(r.projectId)}/remove` : ''}`, shown ? {} : { projectId: r.projectId })) }, shown ? 'Hide here' : 'Show here')));
         }
       }
       parts.push(el('section', {}, el('h3', {}, x.name),
         el('p', { class: 'quiet' }, [x.address ? `Its projects, at ${x.address}:` : '', x.accepted ? 'It may use the projects of this machine.' : ''].filter(Boolean).join(' ')),
-        ...rows, el('button', { onclick: () => run(() => call('POST', `machines/${x.fingerprint}/remove`, {})) }, 'Forget this machine')));
+        ...rows, el('button', { onclick: () => run(() => call('POST', `machines/${part(x.fingerprint)}/remove`, {})) }, 'Forget this machine')));
     }
     body.replaceChildren(...parts);
     void refresh();
@@ -347,7 +348,7 @@ async function machinesDialog(): Promise<void> {
   const timer = window.setInterval(() => {
     void (async () => {
       if (pairing) {
-        const r = await call<{ paired: boolean }>('POST', `machines/pair/${pairing.id}`, {}).catch((e: Error) => { error.textContent = e.message; return { paired: true }; });
+        const r = await call<{ paired: boolean }>('POST', `machines/pair/${part(pairing.id)}`, {}).catch((e: Error) => { error.textContent = e.message; return { paired: true }; });
         if (r.paired) pairing = null;
       }
       await draw();

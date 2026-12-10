@@ -1,4 +1,6 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:https';
+import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -41,7 +43,8 @@ beforeEach(async () => {
   await saveRegistry({ version: 1, projects: { [P]: { gitCommonDir: '/work/wiki/.git', repoPath: '/work/wiki', visibility: 'private' } } });
   mkdirSync(join(home, 'desk'));
   writeFileSync(join(home, 'desk', 'config.json'), JSON.stringify({ lan: true, lanPort: 0 }));
-  const attach = (name: string) => (async (ws: WebSocket, t: { agent: string }) => { ws.send(`${name} shows ${t.agent}`); ws.close(); }) as never;
+  // A terminal of the agent `stay` stays open, as a real one does; any other shows one line and ends.
+  const attach = (name: string) => (async (ws: WebSocket, t: { agent: string }) => { ws.send(`${name} shows ${t.agent}`); if (t.agent !== 'stay') ws.close(); }) as never;
   desk = await startNode({ port: 0, webDir: web, lanDir: join(home, 'desk'), attach: attach('desk') });
   laptop = await startNode({ port: 0, webDir: web, lanDir: join(home, 'laptop'), attach: attach('laptop') });
   [deskCookie, laptopCookie] = [await signIn(desk), await signIn(laptop)];
@@ -123,6 +126,62 @@ describe('two machines', () => {
     expect((await onDesk('POST', `machines/${fp.laptop}/remove`, {})).status).toBe(200);
     expect((await onLaptop('GET', `machines/${fp.desk}/projects`)).status).toBe(401);
     expect((await onLaptop('GET', 'projects')).data.projects.filter((p: any) => p.peer)).toMatchObject([{ box: 'unreachable', syncError: 'no longer accepts this machine' }]);
+  });
+
+  it('end a machine\'s open terminals when it is forgotten, and when the other one stops listening', async () => {
+    const terminal = (peer: string) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${laptop.port}/api/term?peer=${peer}&project=${P}&agent=stay&cols=80&rows=24`, { headers: { cookie: laptopCookie, origin: base(laptop) } });
+      const shown = new Promise<string>((resolve) => ws.on('message', (m) => resolve(String(m))));
+      const closed = new Promise<boolean>((resolve) => { ws.on('close', () => resolve(true)); setTimeout(() => resolve(false), 8000); });
+      return { shown, closed };
+    };
+    let fp = await pair();
+    let t = terminal(fp.desk);
+    expect(await t.shown).toBe('desk shows stay');
+    expect((await onDesk('POST', `machines/${fp.laptop}/remove`, {})).status).toBe(200);
+    expect(await t.closed).toBe(true);
+
+    fp = await pair();
+    t = terminal(fp.desk);
+    expect(await t.shown).toBe('desk shows stay');
+    const off = await Promise.race([onDesk('POST', 'machines/lan', { on: false }), new Promise<null>((resolve) => setTimeout(() => resolve(null), 8000))]);
+    expect(off).toMatchObject({ status: 200, data: { on: false } });
+    expect(await t.closed).toBe(true);
+    expect((await onDesk('GET', 'machines')).data.lan.on).toBe(false);
+  });
+
+  it('take from another machine only well-formed projects, agents and errors', async () => {
+    // A machine that holds projects and answers what it likes.
+    const c = selfSigned();
+    const holder = { ...c, fingerprint: fingerprintOf(c.cert), name: 'holder' };
+    let answer: unknown = {};
+    const server = createServer({ key: holder.key, cert: holder.cert, requestCert: true, rejectUnauthorized: false }, (_req, res) => res.end(JSON.stringify(answer)));
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    try {
+      writeFileSync(join(home, 'laptop', 'peers.json'), JSON.stringify({ peers: { [holder.fingerprint]: { name: 'holder', cert: holder.cert, added: 'x', address: `127.0.0.1:${(server.address() as AddressInfo).port}`, projects: { [P]: 'wiki' } } } }));
+      answer = { ok: true, data: { projects: [
+        { projectId: '../../../machines/accept#', name: 'turns a click into another request' },
+        { projectId: P, name: 'wiki', box: 'running', agents: [{ name: '../../../../machines/lan#', running: true }, { name: 'agent-1', running: true }] },
+        'not a project', null,
+      ] } };
+      const listed = (await onLaptop('GET', `machines/${holder.fingerprint}/projects`)).data.projects;
+      expect(listed).toMatchObject([{ projectId: P, name: 'wiki', agents: [{ name: 'agent-1' }] }]);
+      expect(listed[0].agents).toHaveLength(1);
+      expect((await onLaptop('POST', `machines/${holder.fingerprint}/projects`, { projectId: '../../../machines/accept#' })).status).toBe(404);
+      expect((await onLaptop('GET', 'projects')).data.projects.filter((p: any) => p.peer)).toMatchObject([{ projectId: P, agents: [{ name: 'agent-1' }] }]);
+
+      answer = { ok: true, data: { projects: 'none of your business' } };
+      expect((await onLaptop('GET', 'projects')).status).toBe(200);
+
+      // An error whose code is the name of something every object has.
+      answer = { ok: false, error: { code: 'constructor', message: 'x'.repeat(5000) } };
+      const failed = await onLaptop('GET', `peers/${holder.fingerprint}/projects/${P}/status`);
+      expect(failed).toMatchObject({ status: 500, error: { code: 'INTERNAL' } });
+      expect(failed.error!.message.length).toBeLessThanOrEqual(500);
+      expect((await onLaptop('GET', 'machines')).status).toBe(200);
+    } finally {
+      server.close();
+    }
   });
 
   it('give a paired machine the projects and nothing else of the node', async () => {
