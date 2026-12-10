@@ -99,7 +99,11 @@ export async function pushData(gitDir: string, runner: Runner = run): Promise<st
   if (!repo) throw new MinionsError('PRECONDITION', 'The data repository has no GitHub remote.', 'Run `minions data init`.');
   await requirePrivate(repo, runner);
   // Snapshots only ever move forward; a code ref follows its branch in the box, also through a rewrite.
-  const r = await git(runner, gitDir, ['push', '--quiet', 'origin', `${BRANCH}:${BRANCH}`, '+refs/heads/code/*:refs/heads/code/*', '+refs/tags/code/*:refs/tags/code/*'], true);
+  const refs = [`${BRANCH}:${BRANCH}`, '+refs/heads/code/*:refs/heads/code/*', '+refs/tags/code/*:refs/tags/code/*'];
+  // GitHub makes the first branch of an empty repository its default: that is to be the snapshots, not a code ref.
+  const first = !(await git(runner, gitDir, ['rev-parse', '--verify', '--quiet', 'refs/remotes/origin/main'], true)).stdout.trim();
+  let r = first ? await git(runner, gitDir, ['push', '--quiet', 'origin', refs[0]!], true) : null;
+  if (!r || r.code === 0) r = await git(runner, gitDir, ['push', '--quiet', 'origin', ...refs], true);
   if (r.code !== 0) {
     const rejected = /rejected|non-fast-forward|fetch first/.test(r.stderr);
     throw new MinionsError(rejected ? 'CONFLICT' : 'NETWORK_RETRYABLE', `Pushing to ${fullName(repo)} failed${rejected ? ': it has commits this machine does not' : ''}.`,

@@ -13,7 +13,7 @@ const ok = (stdout = ''): RunResult => ({ code: 0, stdout, stderr: '' });
 
 let home: string;
 let calls: string[][];
-let state: { visibility: string; origin: string; remotes: string; push: RunResult; ghToken: string; codeRefs: boolean; localMain: boolean };
+let state: { visibility: string; origin: string; remotes: string; push: RunResult; ghToken: string; codeRefs: boolean; localMain: boolean; remoteMain: boolean };
 
 const runner: Runner = async (cmd, args) => {
   calls.push([cmd, ...args]);
@@ -31,6 +31,7 @@ const runner: Runner = async (cmd, args) => {
   if (a.includes('for-each-ref --count=1')) return ok(state.codeRefs ? 'abc commit refs/heads/code/workspace/repo/main\n' : '');
   if (a.includes('init --bare')) { mkdirSync(args.at(-1)!, { recursive: true }); writeFileSync(join(args.at(-1)!, 'HEAD'), 'ref: refs/heads/main\n'); return ok(); }
   if (a.includes('rev-parse') && a.includes('refs/heads/main^{commit}')) return state.localMain ? ok('abc1234def\n') : { code: 1, stdout: '', stderr: '' };
+  if (a.endsWith('rev-parse --verify --quiet refs/remotes/origin/main') && !state.remoteMain) return { code: 1, stdout: '', stderr: '' };
   if (a.includes('rev-parse')) return ok('abc1234def\n');
   return ok();
 };
@@ -41,7 +42,7 @@ beforeEach(() => {
   process.env.MINIONS_HOME = home;
   mkdirSync(projectPaths(ID).dir, { recursive: true });
   calls = [];
-  state = { visibility: 'private', origin: 'git@github.com:ada/app.git', remotes: 'origin\n', push: ok(), ghToken: 'gho_hostTokenValue123', codeRefs: true, localMain: true };
+  state = { visibility: 'private', origin: 'git@github.com:ada/app.git', remotes: 'origin\n', push: ok(), ghToken: 'gho_hostTokenValue123', codeRefs: true, localMain: true, remoteMain: true };
 });
 afterEach(() => { delete process.env.MINIONS_HOME; rmSync(home, { recursive: true, force: true }); });
 
@@ -92,6 +93,17 @@ describe('pushData', () => {
   it('pushes once GitHub says the push target is private', async () => {
     expect(await pushData('/data.git', runner)).toBe('ada/app-data');
     expect(calls.findIndex((c) => c[0] === 'gh')).toBeLessThan(calls.findIndex((c) => c.includes('push')));
+  });
+
+  it('gives an empty repository its snapshots first, so that they become its default branch', async () => {
+    state.remoteMain = false;
+    await pushData('/data.git', runner);
+    const pushes = calls.filter((c) => c.includes('push')).map((c) => c.slice(c.indexOf('origin') + 1));
+    expect(pushes).toEqual([['refs/heads/main:refs/heads/main'], ['refs/heads/main:refs/heads/main', '+refs/heads/code/*:refs/heads/code/*', '+refs/tags/code/*:refs/tags/code/*']]);
+    state.remoteMain = true;
+    calls = [];
+    await pushData('/data.git', runner);
+    expect(calls.filter((c) => c.includes('push'))).toHaveLength(1);
   });
 
   it('never pushes to a repository that is not private, or when GitHub cannot be asked', async () => {
