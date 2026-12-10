@@ -1,0 +1,78 @@
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import type { Runner, RunResult } from '../../src/core/exec.js';
+import { projectPaths } from '../../src/core/paths.js';
+import { agentList, agentNew, agentStart, agentStop, attachArgs } from '../../src/box/agents.js';
+
+const ID = '3f2b8c1e-7d4a-4e9b-9c2f-1a2b3c4d5e6f';
+const ok = (stdout = ''): RunResult => ({ code: 0, stdout, stderr: '' });
+let home: string;
+let calls: string[][];
+let state: { box: boolean; sessions: Set<string> };
+const runner: Runner = async (_cmd, args) => {
+  calls.push(args);
+  if (args[0] === 'container') return state.box ? ok('true img\n') : { code: 1, stdout: '', stderr: '' };
+  if (args.includes('list-sessions')) return state.sessions.size ? ok([...state.sessions].join('\n')) : { code: 1, stdout: '', stderr: 'no server' };
+  if (args.includes('new-session')) state.sessions.add(args[args.indexOf('-s') + 1]!);
+  if (args.includes('kill-session')) state.sessions.delete(args.at(-1)!.slice(1));
+  return ok();
+};
+const started = () => calls.filter((c) => c.includes('new-session'));
+
+beforeEach(() => {
+  home = mkdtempSync(join(tmpdir(), 'minions-agents-'));
+  process.env.MINIONS_HOME = home;
+  mkdirSync(join(projectPaths(ID).boxDir, 'internal', 'workspace', 'repo'), { recursive: true });
+  calls = [];
+  state = { box: true, sessions: new Set() };
+});
+afterEach(() => { delete process.env.MINIONS_HOME; rmSync(home, { recursive: true, force: true }); });
+
+describe('agents', () => {
+  it('creates numbered agents, each in its own tmux session with its own Claude session id', async () => {
+    expect(await agentNew(ID, undefined, { runner })).toMatchObject({ name: 'agent-1', started: true, resumed: false });
+    expect(await agentNew(ID, undefined, { runner })).toMatchObject({ name: 'agent-2' });
+    expect(await agentNew(ID, 'docs', { runner })).toMatchObject({ name: 'docs' });
+    const ids = started().map((c) => c.at(-1));
+    expect(new Set(ids).size).toBe(3);
+    expect(started()[0]).toEqual(expect.arrayContaining(['-s', 'agent-1', '-c', '/workspace/repo', 'claude', '--session-id']));
+    expect((await agentList(ID, { runner })).map((a) => `${a.name} ${a.running}`)).toEqual(['agent-1 true', 'agent-2 true', 'docs true']);
+  });
+
+  it('continues the dialog of an agent that has one, after its session is gone', async () => {
+    await agentNew(ID, 'a', { runner });
+    const session = started()[0]!.at(-1)!;
+    state.sessions.clear();
+    expect((await agentList(ID, { runner }))[0]).toMatchObject({ name: 'a', running: false });
+    const dir = join(projectPaths(ID).boxDir, 'internal', 'home', '.claude', 'projects', '-workspace-repo');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, `${session}.jsonl`), '{}\n');
+    calls = [];
+    expect(await agentStart(ID, 'a', { runner })).toMatchObject({ started: true, resumed: true });
+    expect(started()[0]!.slice(-3)).toEqual(['claude', '--resume', session]);
+    expect(await agentStart(ID, 'a', { runner })).toMatchObject({ started: false });
+  });
+
+  it('stops only the named session and keeps the agent', async () => {
+    await agentNew(ID, 'agent-1', { runner });
+    await agentNew(ID, 'agent-10', { runner });
+    expect(await agentStop(ID, 'agent-1', { runner })).toEqual({ name: 'agent-1', stopped: true });
+    expect([...state.sessions]).toEqual(['agent-10']);
+    expect(calls.at(-1)).toEqual(expect.arrayContaining(['kill-session', '-t', '=agent-1']));
+    expect(await agentStop(ID, 'agent-1', { runner })).toEqual({ name: 'agent-1', stopped: false });
+    expect((await agentList(ID, { runner })).map((a) => a.name)).toEqual(['agent-1', 'agent-10']);
+    expect(attachArgs(ID, 'agent-1').slice(-3)).toEqual(['attach', '-t', '=agent-1']);
+  });
+
+  it('refuses a bad or taken name, an unknown agent and a stopped box', async () => {
+    await expect(agentNew(ID, 'Bad Name', { runner })).rejects.toMatchObject({ code: 'PRECONDITION' });
+    await agentNew(ID, 'a', { runner });
+    await expect(agentNew(ID, 'a', { runner })).rejects.toMatchObject({ code: 'CONFLICT' });
+    await expect(agentStart(ID, 'nope', { runner })).rejects.toMatchObject({ code: 'NOT_FOUND' });
+    state.box = false;
+    await expect(agentNew(ID, 'b', { runner })).rejects.toMatchObject({ code: 'PRECONDITION' });
+    expect((await agentList(ID, { runner })).map((a) => `${a.name} ${a.running}`)).toEqual(['a false']);
+  });
+});

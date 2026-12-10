@@ -1,3 +1,5 @@
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import type { Command } from 'commander';
 import { action, globalOpts, requireMode } from '../core/cli-helpers.js';
 import { emit } from '../core/output.js';
@@ -5,6 +7,7 @@ import { projectPaths } from '../core/paths.js';
 import { dataSync } from '../data/sync.js';
 import { exists } from '../core/fsutil.js';
 import { projectForPath } from '../host/registry.js';
+import { agentList, agentNew, agentStart, agentStop, attachArgs } from './agents.js';
 import { boxDown, boxState, boxUp, containerName } from './box.js';
 
 export function register(program: Command): void {
@@ -47,5 +50,58 @@ export function register(program: Command): void {
       const s = await boxState(ref.projectId);
       const r = { name: containerName(ref.projectId), state: s ? (s.running ? 'running' : 'stopped') : 'missing', image: s?.image ?? null, boxDir: projectPaths(ref.projectId).boxDir };
       emit(r, { json, human: () => `${r.name}: ${r.state}${r.image ? ` on ${r.image}` : ''}\nBox: ${r.boxDir}` });
+    }));
+
+  const agent = program.command('agent')
+    .description('Internal agents: Claude Code sessions in tmux inside the box, each with a name and a dialog that survives a box restart');
+
+  agent.command('new [name]')
+    .description('Create an agent (agent-1, agent-2, ... without a name) and start it in the project clone inside the box')
+    .action(action(async (name: string | undefined, _o: unknown, cmd: Command) => {
+      requireMode('host');
+      const { json } = globalOpts(cmd);
+      const ref = await projectForPath(process.cwd());
+      const r = await agentNew(ref.projectId, name);
+      emit(r, { json, human: () => `${r.name}: started. Attach with \`minions agent attach ${r.name}\`.` });
+    }));
+
+  agent.command('list')
+    .description('List the project\'s agents and whether each one runs')
+    .action(action(async (_o: unknown, cmd: Command) => {
+      requireMode('host');
+      const { json } = globalOpts(cmd);
+      const ref = await projectForPath(process.cwd());
+      const r = await agentList(ref.projectId);
+      emit(r, { json, human: () => (r.length ? r.map((a) => `${a.name}  ${a.running ? 'running' : 'stopped'}  ${a.cwd}`).join('\n') : 'No agents. Create one with `minions agent new`.') });
+    }));
+
+  agent.command('start <name>')
+    .description('Start a stopped agent without attaching; its dialog continues where it stopped')
+    .action(action(async (name: string, _o: unknown, cmd: Command) => {
+      requireMode('host');
+      const { json } = globalOpts(cmd);
+      const ref = await projectForPath(process.cwd());
+      const r = await agentStart(ref.projectId, name);
+      emit(r, { json, human: () => `${r.name}: ${r.started ? (r.resumed ? 'started, dialog continued' : 'started') : 'already running'}.` });
+    }));
+
+  agent.command('attach <name>')
+    .description('Open the agent\'s terminal here, starting the agent when it is stopped (detach with Ctrl-b d)')
+    .action(action(async (name: string) => {
+      requireMode('host');
+      const ref = await projectForPath(process.cwd());
+      await agentStart(ref.projectId, name);
+      const [code] = await once(spawn('docker', attachArgs(ref.projectId, name), { stdio: 'inherit' }), 'close');
+      process.exitCode = typeof code === 'number' ? code : 1;
+    }));
+
+  agent.command('stop <name>')
+    .description('Stop the agent\'s session; the agent and its dialog stay and start again with attach or start')
+    .action(action(async (name: string, _o: unknown, cmd: Command) => {
+      requireMode('host');
+      const { json } = globalOpts(cmd);
+      const ref = await projectForPath(process.cwd());
+      const r = await agentStop(ref.projectId, name);
+      emit(r, { json, human: () => `${r.name}: ${r.stopped ? 'stopped' : 'was not running'}.` });
     }));
 }

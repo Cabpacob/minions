@@ -41,7 +41,8 @@ async function requireDocker(runner: Runner): Promise<void> {
 const hasImage = async (tag: string, runner: Runner) => (await runner('docker', ['image', 'inspect', '--format', '{{.Id}}', tag], { allowFailure: true })).code === 0;
 
 async function baseTag(root: string): Promise<string> {
-  const stamp = sha256(Buffer.concat([await readFile(join(root, 'docker', 'box', 'Dockerfile')), await readFile(join(root, 'dist', 'cli.js'))]));
+  const files = ['docker/box/Dockerfile', 'docker/box/tmux.conf', 'dist/cli.js'];
+  const stamp = sha256(Buffer.concat(await Promise.all(files.map((f) => readFile(join(root, f))))));
   return `${BASE}:${stamp.slice(0, 12)}`;
 }
 

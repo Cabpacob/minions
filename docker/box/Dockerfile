@@ -16,6 +16,7 @@ RUN npm install -g --no-fund --no-audit \
  && rm -rf /root/.npm /tmp/* \
  && mkdir -p /home/agent /workspace
 
+COPY docker/box/tmux.conf /etc/tmux.conf
 COPY package.json /opt/minions/pkg/package.json
 COPY dist/ /opt/minions/pkg/dist/
 COPY templates/ /opt/minions/pkg/templates/

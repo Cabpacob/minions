@@ -36,6 +36,7 @@ beforeEach(() => {
   mkdirSync(join(root, 'dist'));
   mkdirSync(join(repo, '.minions'), { recursive: true });
   writeFileSync(join(root, 'docker', 'box', 'Dockerfile'), 'FROM scratch\n');
+  writeFileSync(join(root, 'docker', 'box', 'tmux.conf'), '');
   writeFileSync(join(root, 'dist', 'cli.js'), '// cli\n');
   calls = [];
   state = { docker: true, images: new Set(), container: null };

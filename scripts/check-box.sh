@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Live check of the box (docs/design/boxes.md, steps 0.1 and 2.1-2.3): `minions box up` on a temporary project
-# builds the image and starts the container; the script then checks that the container is locked down, that
-# everything it writes lands in box/internal, that Claude Code starts inside tmux and that the project's
-# .minions/Dockerfile is built on top. Prints PASS or FAIL per criterion and exits non-zero on any FAIL.
+# builds the image, starts the container and clones the project into it; the script then checks that the
+# container is locked down, that everything it writes lands in box/internal, that agents start Claude Code in
+# tmux and come back after a new container, and that the project's .minions/Dockerfile is built on top.
+# Prints PASS or FAIL per criterion and exits non-zero on any FAIL.
 #
 #   scripts/check-box.sh            run the checks and remove the container
 #   scripts/check-box.sh --keep     leave the container and its box for a manual check; the last lines say
@@ -27,7 +28,7 @@ in_box() { docker exec "$NAME" "$@"; }
 cleanup() {
   if [ "$KEEP" = 1 ]; then
     echo "kept: container $NAME, box $BOX"
-    echo "  attach:  docker exec -it $NAME tmux attach -t agent"
+    echo "  attach:  docker exec -it $NAME tmux -L agents attach -t =agent-1"
     echo "  remove:  docker rm -f $NAME && rm -rf $TMP"
   else
     docker rm -f "$NAME" >/dev/null 2>&1
@@ -39,6 +40,8 @@ trap cleanup EXIT
 (cd "$ROOT" && npm run build >/dev/null) || { echo "build failed"; exit 2; }
 mkdir -p "$REPO" "$MINIONS_HOME"
 git -C "$REPO" init -q
+echo "# check" > "$REPO/README.md"
+git -C "$REPO" add README.md && git -C "$REPO" -c user.name=check -c user.email=check@example.invalid commit -q -m "first commit"
 node -e '
   const [home, id, repo] = process.argv.slice(1);
   require("fs").writeFileSync(home + "/registry.json", JSON.stringify({ version: 1, projects: { [id]: { gitCommonDir: repo + "/.git", repoPath: repo, visibility: "private" } } }));
@@ -48,6 +51,7 @@ cd "$REPO"
 check "box up builds the image and starts the container" "$CLI box up"
 check "box status says running" "$CLI box status | grep -q ': running on minions-box:'"
 check "a second box up changes nothing" "$CLI box up | grep -q 'already running'"
+check "the project is cloned into the box" "in_box git -C /workspace/repo log --oneline | grep -q 'first commit'"
 
 for tool in "claude --version" "tmux -V" "git --version" "backlog --version" "minions --version"; do
   check "inside: $tool" "in_box $tool"
@@ -67,11 +71,13 @@ done
 check "writes inside the mounts work" "in_box sh -c 'echo a > /home/agent/a && echo b > /workspace/b && echo c > /tmp/c'"
 check "the host sees them in box/internal, owned by this user" "[ \"\$(stat -c %u $BOX/internal/home/a $BOX/internal/workspace/b $BOX/internal/tmp/c | sort -u)\" = \"\$(id -u)\" ]"
 
-# Claude Code in tmux: the terminal UI must come up (its first screen asks to pick a theme and to log in).
-in_box tmux new-session -d -s agent -x 120 -y 40 -c /workspace claude
+# Agents: Claude Code in tmux sessions of their own (the first screen asks to pick a theme and to log in).
+check "agent new starts agent-1" "$CLI agent new | grep -q '^agent-1: started'"
+check "a named agent starts next to it" "$CLI agent new docs && [ \"\$($CLI agent list | grep -c running)\" = 2 ]"
 sleep 8
-check "Claude Code runs in a tmux session" "in_box tmux has-session -t agent"
-check "its screen is drawn" "[ \$(in_box tmux capture-pane -p -t agent | tr -d '[:space:]' | wc -c) -gt 40 ]"
+check "agent-1 runs Claude Code in the project clone" "in_box tmux -L agents has-session -t =agent-1 && [ \"\$(in_box tmux -L agents display -p -t '=agent-1:' '#{pane_current_path}')\" = /workspace/repo ]"
+check "its screen is drawn" "[ \$(in_box tmux -L agents capture-pane -p -t '=agent-1:' | tr -d '[:space:]' | wc -c) -gt 40 ]"
+check "agent stop ends only that session" "$CLI agent stop docs && $CLI agent list | grep -q '^docs  stopped' && $CLI agent list | grep -q '^agent-1  running'"
 
 # Docker itself adds /usr/sbin/docker-init for --init; nothing else may differ from the image.
 check "nothing was written outside the mounts (docker diff is empty)" "[ -z \"\$(docker diff $NAME | grep -vxE 'C /usr|C /usr/sbin|A /usr/sbin/docker-init')\" ]"
@@ -82,12 +88,12 @@ printf 'FROM minions-box\nRUN echo project > /opt/project-marker\n' > "$REPO/.mi
 check "box up builds the project Dockerfile and replaces the container" "$CLI box up | grep -q ': started on minions-box-${ID:0:8}:'"
 check "the project's layer is in the container" "[ \"\$(in_box cat /opt/project-marker)\" = project ]"
 check "files in the box survived the new container" "[ \"\$(in_box cat /home/agent/a /workspace/b)\" = \"\$(printf 'a\nb')\" ]"
+check "the agents are listed as stopped after the new container" "[ \"\$($CLI agent list | grep -c stopped)\" = 2 ]"
+check "agent start brings agent-1 back" "$CLI agent start agent-1 | grep -q 'agent-1: started' && in_box tmux -L agents has-session -t =agent-1"
 
 if [ "$KEEP" = 0 ]; then
   check "box down removes the container" "$CLI box down && ! docker container inspect $NAME"
   check "the box directory stays" "[ -f $BOX/internal/home/a ]"
-else
-  in_box tmux new-session -d -s agent -x 120 -y 40 -c /workspace claude
 fi
 
 exit $FAILED

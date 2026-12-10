@@ -173,15 +173,20 @@ GitHub and Claude Code, and prints PASS or FAIL per criterion) and negative chec
   read-only root. *Check:* `scripts/check-box.sh`, 30 criteria: `docker inspect` shows each property, a write
   outside `box/internal` fails, `docker diff` is empty, the project's layer is there, the box survives a new
   container.
-- **2.4 Project code.** The box has its own clone and exchanges git bundles with the host. The node pushes agent
-  branches to the main repository only when GitHub says it is private; nothing goes to a public one before stage 6.
+- **2.4 Project code.** The box has its own clone and exchanges git bundles with the host. Done: `box up` seeds
+  the clone at `/workspace/repo` from the owner's checkout, with the owner's git identity. Open: the node pushes
+  agent branches to the main repository only when GitHub says it is private; nothing goes to a public one before
+  stage 6.
 - **2.5 Unpushed commits** of every repository inside the box go to the data repository as `code/*` branches.
   *Check:* an unpushed commit and an uncommitted edit survive sync → restore.
 - **2.6 The minions team inside, as an option per project.** Trust and bypass prompts answered in advance, a
   cheaper coordinator model by default, the worker token handed over by the node. *Check:* the coordinator makes a
   small change and the commit reaches the host.
-- **2.7 Internal agents:** `minions agent new|list|attach|stop`. *Check:* three agents run at once; each dialog
-  continues with `--resume` after a box restart; Remote Control connects from an internal agent.
+- **2.7 Done: internal agents:** `minions agent new|list|start|attach|stop`. *Check:* three agents run at once; each
+  dialog continues with `--resume` after a box restart; Remote Control connects from an internal agent.
+  *Result (2026-12-10):* in a box with the owner's login three agents ran at once, an agent recalled a word after
+  `box down` and `box up`, and `/remote-control` reported an active session. The first-run prompts (trust, bypass
+  warning, the offer of another permission mode) are answered by the seeded settings.
 - **2.8 External agent:** `minions agent external`. *Check:* a second start attaches to the same session; `git push`
   and reading an SSH key fail from inside it; Remote Control connects.
 - **2.9 Hooks the agent cannot turn off:** no `git push`, masking of tool output where Claude Code allows it, a sync
