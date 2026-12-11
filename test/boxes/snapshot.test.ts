@@ -4,7 +4,8 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { loadSqlite } from '../../src/runtime/db.js';
-import { BRANCH, snapshot } from '../../src/data/snapshot.js';
+import { findRepos } from '../../src/data/repos.js';
+import { BRANCH, readExcludes, snapshot } from '../../src/data/snapshot.js';
 
 const tok = (...parts: string[]) => parts.join('');
 const TOKEN = tok('sk-ant-', 'oat01-', 'Zq8Wx7Ev6Rc5Tb4Yn3Um2Il1Ok0Pj9');
@@ -115,6 +116,27 @@ describe('snapshot', () => {
     await snapshot({ boxDir: box, gitDir });
     expect(paths()).toContain('data-exclude');
     expect(paths()).not.toContain('internal/workspace/downloads/a.iso');
+  });
+
+  it('keeps what a line with ! names, inside what an earlier line left out; a later line still leaves out', async () => {
+    put('data-exclude', ['internal/tmp/**', '!internal/tmp/claude-*/**', 'internal/tmp/**/cache/**', '!internal/workspace/app/node_modules/x/**'].join('\n'));
+    put('internal/tmp/atslint-1/a.html', 'left by a test');
+    put('internal/tmp/note.log', 'log');
+    put('internal/tmp/claude-1000/-app/s1/scratchpad/result.md', 'worth keeping');
+    put('internal/tmp/claude-1000/-app/s1/scratchpad/cache/big.bin', 'a download');
+    put('internal/tmp/claude-1000/-app/s1/scratchpad/node_modules/y/index.js', 'y');
+    put('internal/tmp/claude-1000/-app/s1/scratchpad/clone/.git/config', '[core]\n');
+    put('internal/tmp/atslint-1/repo/.git/config', '[core]\n');
+    const r = await snapshot({ boxDir: box, gitDir });
+    const tmp = paths().filter((p) => p.startsWith('internal/tmp/'));
+    expect(tmp).toEqual(['internal/tmp/claude-1000/-app/s1/scratchpad/result.md']);
+    // What the built-in list leaves out stays out, also inside a kept folder.
+    expect(paths()).not.toContain('internal/workspace/app/node_modules/x/index.js');
+    expect(paths()).not.toContain('internal/tmp/claude-1000/-app/s1/scratchpad/node_modules/y/index.js');
+    expect(r.leftOut['internal/tmp/**']).toMatchObject({ count: 2 });
+    expect(r.leftOut['internal/tmp/**/cache/**']).toMatchObject({ count: 1 });
+    // Repositories are looked for in the same places.
+    expect(await findRepos(box, await readExcludes(box))).toEqual(['internal/tmp/claude-1000/-app/s1/scratchpad/clone', 'internal/workspace/app']);
   });
 
   it('saves a file of data-exact as it is but for the known values, and reads it again when the list changes', async () => {

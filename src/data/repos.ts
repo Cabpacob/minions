@@ -7,10 +7,10 @@ import { lstat, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promis
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
-import { globToRegExp } from '../config/capabilities.js';
 import { run, type Runner, type RunResult } from '../core/exec.js';
 import { atomicWrite, copyRegularFileNoFollow, readJsonIfExists } from '../core/fsutil.js';
 import { knownForms } from './mask.js';
+import { excluder } from './snapshot.js';
 
 /** Runs `git -C <dir inside the box> <args>` inside the box. */
 export type BoxGit = (dir: string, args: string[]) => Promise<RunResult>;
@@ -34,7 +34,8 @@ export const slugOf = (rel: string): string => rel.replace(/^internal\//, '').sp
 
 export async function findRepos(boxDir: string, excludes: readonly string[]): Promise<string[]> {
   const out: string[] = [];
-  const skip = (p: string) => excludes.some((g) => globToRegExp(g).test(p) || globToRegExp(g).test(`${p}/`));
+  const rules = excluder(excludes);
+  const skip = (p: string) => rules.rule(p, true) !== undefined && !rules.keepsBelow(p);
   const stack = ['internal'];
   while (stack.length) {
     const rel = stack.pop()!;
@@ -43,7 +44,7 @@ export async function findRepos(boxDir: string, excludes: readonly string[]): Pr
       const path = `${rel}/${name}`;
       const st = await lstat(join(boxDir, path)).catch(() => null);
       if (!st?.isDirectory()) continue;
-      if (name === '.git') out.push(rel);
+      if (name === '.git') { if (rules.rule(rel, true) === undefined) out.push(rel); }
       else if (!skip(path)) stack.push(path);
     }
   }

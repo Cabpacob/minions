@@ -78,7 +78,10 @@ the node, the external agent and Docker.
 - **Snapshot.** The node walks `box/` and writes one commit per sync with `git fast-import` into
   `<project dir>/data.git`, then pushes it. `.gitignore` files inside the box are never read. Left out:
   nested `.git` directories (their refs travel separately), regenerable paths (a built-in list plus the globs in
-  `box/data-exclude`) and SSH and GPG keys.
+  `box/data-exclude`) and SSH and GPG keys. In that list the last line that matches a path decides, and a line
+  that starts with `!` keeps what an earlier one left out: `internal/tmp/**` and then
+  `!internal/tmp/claude-*/**` save the agents' scratchpads and nothing else of `/tmp`. The built-in list holds
+  whatever the file says: such a line does not bring `node_modules` back.
 - **Secret files become templates.** Credentials, `.env` files and the minions credential store keep their keys and
   structure and lose every value, so a restore shows what to enter again.
 - **Secrets never reach a git object.** Their values are read from the secret files and the project's host secrets.
@@ -265,6 +268,11 @@ GitHub and Claude Code, and prints PASS or FAIL per criterion) and negative chec
   `test/boxes/snapshot.test.ts` (a listed file keeps a look-alike and loses the known value; a secret file stays
   a template; a change of the list reads every file again), and live in `scripts/check-data.sh`: on GitHub the
   listed file has the look-alike and the same line in a file that is not listed is masked.
+- **1.7 Done: `!` lines in `box/data-exclude`.** A box's `/tmp` holds the agents' scratchpads next to hundreds of
+  folders that test runs leave; with globs that only leave out, the scratchpads could not be saved without the
+  rest. *Check:* `test/boxes/snapshot.test.ts` (a kept folder inside an excluded one, a later line that leaves
+  part of it out again, the built-in list still in force inside it, repositories found in the same places), and live in
+  `scripts/check-data.sh`.
 
 ### Stage 2. Box
 

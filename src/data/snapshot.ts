@@ -58,8 +58,36 @@ async function globsOf(file: string): Promise<string[]> {
   return text.split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('#'));
 }
 
+// The built-in list comes last: a `!` line of the owner's cannot bring back what it leaves out.
 export async function readExcludes(boxDir: string): Promise<string[]> {
-  return [...DEFAULT_EXCLUDES, ...await globsOf(join(boxDir, EXCLUDE_FILE))];
+  return [...await globsOf(join(boxDir, EXCLUDE_FILE)), ...DEFAULT_EXCLUDES];
+}
+
+// How a list of globs leaves paths out. The last line that matches a path decides, and a line that starts with
+// `!` keeps what an earlier line left out: `internal/tmp/**`, then `!internal/tmp/claude-*/**`.
+export function excluder(rules: readonly string[]) {
+  const parsed = rules.map((r) => (r.startsWith('!') ? { keep: true, glob: r.slice(1) } : { keep: false, glob: r }));
+  const keeps = parsed.filter((r) => r.keep).map((r) => r.glob.split('/'));
+  const rule = (path: string): string | undefined => {
+    let hit: string | undefined;
+    for (const r of parsed) if (globToRegExp(r.glob).test(path)) hit = r.keep ? undefined : r.glob;
+    return hit;
+  };
+  return {
+    /** The glob that leaves this file or folder out, if one does. */
+    rule: (path: string, isDir: boolean) => rule(path) ?? (isDir ? rule(`${path}/`) : undefined),
+    /** Whether a `!` line may keep something inside this folder: then it is walked although it is left out. */
+    keepsBelow: (dir: string) => {
+      const parts = dir.split('/');
+      return keeps.some((g) => {
+        for (let i = 0; i < parts.length; i++) {
+          if (g[i] === '**') return true;
+          if (g[i] === undefined || !globToRegExp(g[i]!).test(parts[i]!)) return false;
+        }
+        return g.length > parts.length;
+      });
+    },
+  };
 }
 
 async function walk(boxDir: string, excludes: string[]) {
@@ -73,7 +101,7 @@ async function walk(boxDir: string, excludes: string[]) {
     r.count++;
     if (r.paths.length < LEFT_OUT_PATHS) r.paths.push(path);
   };
-  const rule = (p: string) => excludes.find((g) => globToRegExp(g).test(p));
+  const rules = excluder(excludes);
   const stack = [''];
   while (stack.length) {
     const rel = stack.pop()!;
@@ -86,8 +114,8 @@ async function walk(boxDir: string, excludes: string[]) {
       const abs = join(boxDir, path);
       let st;
       try { st = await lstat(abs); } catch { unreadable++; leave('unreadable', path); continue; }
-      const glob = rule(path) ?? (st.isDirectory() ? rule(`${path}/`) : undefined);
-      if (glob) { excluded++; leave(glob, st.isDirectory() ? `${path}/` : path); continue; }
+      const glob = rules.rule(path, st.isDirectory());
+      if (glob && !(st.isDirectory() && rules.keepsBelow(path))) { excluded++; leave(glob, st.isDirectory() ? `${path}/` : path); continue; }
       if (st.isDirectory()) { stack.push(path); continue; }
       const secret = secretKind(path);
       if (secret === 'unread') { leave('SSH and GPG keys', path); continue; }

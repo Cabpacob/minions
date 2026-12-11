@@ -66,6 +66,11 @@ printf 'api: https://careers.example.com/positions?%s\nkey: %s\n' "$LOOKALIKE" "
 cp "$BOX/internal/workspace/app/boards.yml" "$BOX/internal/workspace/app/notes.md"
 printf '# saved as they are but for the known secret values\ninternal/workspace/app/boards.yml\n' > "$BOX/data-exact"
 
+# A folder that is left out, with one folder inside it that is kept.
+mkdir -p "$BOX/internal/tmp/test-leftover" "$BOX/internal/tmp/claude-1000/scratchpad"
+echo junk > "$BOX/internal/tmp/test-leftover/a.html"; echo result > "$BOX/internal/tmp/claude-1000/scratchpad/result.md"
+printf 'internal/tmp/**\n!internal/tmp/claude-*/**\n' > "$BOX/data-exclude"
+
 check "sync pushes a snapshot" "$CLI data sync"
 check "status says it is pushed" "$CLI data status --json | grep -q '\"pushed\":true'"
 
@@ -78,6 +83,7 @@ check "the token is nowhere in its history" "! git -C $CLONE log -p --all | grep
 check "the masked transcript kept its length" "[ \$(wc -c < $CLONE/internal/home/.claude/projects/-workspace/session.jsonl) = \$(wc -c < $BOX/internal/home/.claude/projects/-workspace/session.jsonl) ]"
 check "secret files keep their keys and no value" "grep -qx 'API_TOKEN=\[REDACTED\]' $CLONE/internal/workspace/app/.env && grep -q '\"accessToken\": \"\[REDACTED\]\"' $CLONE/internal/home/.claude/.credentials.json"
 check "a file of data-exact keeps what only looks like a secret, and the same line elsewhere is masked" "grep -qF -- '$LOOKALIKE' $CLONE/internal/workspace/app/boards.yml && ! grep -qF -- '$LOOKALIKE' $CLONE/internal/workspace/app/notes.md && grep -q 'REDACTED' $CLONE/internal/workspace/app/boards.yml"
+check "a line with ! keeps a folder inside one that is left out" "[ -f $CLONE/internal/tmp/claude-1000/scratchpad/result.md ] && [ ! -e $CLONE/internal/tmp/test-leftover ]"
 check "nested .git and node_modules stay out" "[ ! -e $CLONE/internal/workspace/app/.git ] && [ ! -e $CLONE/internal/workspace/app/node_modules ]"
 check "status names what was left out" "$CLI data status | grep -q 'node_modules'"
 
