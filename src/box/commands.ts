@@ -15,7 +15,7 @@ import { agentList, agentNew, agentRemove, agentStart, agentStop, attachArgs } f
 import { boxDown, boxGit, boxState, boxUp, containerName } from './box.js';
 import { boxPull, boxPush } from './exchange.js';
 import { externalAttachArgs, externalRunning, externalStart, externalStop } from './external.js';
-import { hostBrowserEnabled, setHostBrowser } from './host-browser.js';
+import { chromeProfile, hostBrowserEnabled, hostBrowserToken, setHostBrowser, setHostBrowserToken } from './host-browser.js';
 import { saveBox } from './save.js';
 import { COORDINATOR, saveTeamToken, teamAttachArgs, teamDisable, teamEnable, teamOn, teamRunning, WORKERS } from './team.js';
 
@@ -63,15 +63,38 @@ export function register(program: Command): void {
     }));
 
   box.command('browser [state]')
-    .description('Let the agents of this box use your Chrome through the Playwright extension (`on`), stop that (`off`), or show the setting')
-    .action(action(async (state: string | undefined, _o: unknown, cmd: Command) => {
+    .description('Let the agents of this box use your Chrome through the Playwright extension (`on`), stop that (`off`), or show the setting. `token` saves the extension\'s token on this machine, for all projects: with it Chrome connects without asking you')
+    .option('--stdin', 'with `token`: read it from piped input instead of asking for it')
+    .option('--clear', 'with `token`: forget the saved token')
+    .action(action(async (state: string | undefined, o: { stdin?: boolean; clear?: boolean }, cmd: Command) => {
       requireMode('host');
       const { json } = globalOpts(cmd);
+      if (state === 'token') {
+        if (o.clear) await setHostBrowserToken(null);
+        else if (o.stdin) {
+          let text = '';
+          for await (const chunk of process.stdin) text += chunk;
+          await setHostBrowserToken(text);
+        } else {
+          if (!process.stdin.isTTY || json) throw new MinionsError('PRECONDITION', 'There is no terminal to ask for the token.', 'Pipe it in: `minions box browser token --stdin`.');
+          const io = readlineIO();
+          try {
+            await setHostBrowserToken((await io.secret?.('Paste the token from the Playwright extension\'s page in Chrome (nothing is shown): ')) ?? '');
+          } finally { io.close?.(); }
+        }
+        const saved = !!(await hostBrowserToken());
+        emit({ token: saved }, { json, human: () => (saved ? 'The token is saved on this machine: Chrome connects to an allowed box without asking.' : 'No token is saved: Chrome asks you at each connection.') });
+        return;
+      }
       const ref = await projectForPath(process.cwd());
-      if (state !== undefined && state !== 'on' && state !== 'off') throw new MinionsError('PRECONDITION', `'${state}' is neither on nor off.`);
+      if (state !== undefined && state !== 'on' && state !== 'off') throw new MinionsError('PRECONDITION', `'${state}' is neither on, off nor token.`);
       if (state) await setHostBrowser(ref.projectId, state === 'on');
-      const on = await hostBrowserEnabled(ref.projectId);
-      emit({ hostBrowser: on }, { json, human: () => (on ? 'The agents of this box may connect to your Chrome through the Playwright extension.' : 'The agents of this box cannot reach your Chrome.') });
+      const [on, token, profile] = [await hostBrowserEnabled(ref.projectId), !!(await hostBrowserToken()), await chromeProfile()];
+      emit({ hostBrowser: on, token, profile }, { json, human: () => [
+        on ? 'The agents of this box may connect to your Chrome through the Playwright extension.' : 'The agents of this box cannot reach your Chrome. Allow it with `minions box browser on`.',
+        profile ? `The extension is in the Chrome profile "${profile}".` : 'No Chrome profile on this machine has the extension: install "Playwright MCP Bridge" from the Chrome Web Store.',
+        token ? 'Its token is saved here: Chrome connects without asking.' : 'Its token is not saved here, so Chrome asks you at each connection: save it once with `minions box browser token`.',
+      ].join('\n') });
     }));
 
   box.command('team [state]')

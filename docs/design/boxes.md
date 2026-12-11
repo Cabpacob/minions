@@ -129,8 +129,17 @@ the box and is not part of the data repository, so every machine decides for its
   within three seconds. Whatever else the box puts in the request's place is neither followed nor removed.
 - The box keeps its own network. The node listens on a free port of 127.0.0.1 for one minute, carries connections
   to the relay inside the box through `docker exec`, and puts this port into the page's address.
-- With the extension's token in the box (`PLAYWRIGHT_MCP_EXTENSION_TOKEN`) the extension connects without asking;
-  without it, the owner confirms each connection in Chrome.
+- **The extension's token stays on the host.** With it the extension connects without asking; without it, the
+  owner confirms each connection in Chrome. The owner saves it once per machine (`minions box browser token`), in
+  a file only they can read, and the node puts it into the page's address. A box's server may be given a
+  placeholder in its place (`PLAYWRIGHT_MCP_EXTENSION_TOKEN=host`), which the node never passes on; so a box has
+  nothing to keep. The token is also among the values a data sync masks. A box that does
+  hold a token (a project with its own server and `.env`) keeps working on a machine that has saved none.
+- **The box is told what became of its request**, in `/tmp/minions-host-browser.status`: not allowed by the owner
+  and how they allow it, no Chrome profile with the extension, opened with the token, or opened and waiting for
+  the owner to confirm. The server itself only says that the extension did not connect within 30 seconds. The
+  file is written under a name the box may have taken for something else, so that name is removed and made anew,
+  never followed.
 
 An agent that may use the owner's Chrome acts on websites as the owner. That is the purpose, and the reason for
 the switch.

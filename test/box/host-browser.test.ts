@@ -1,24 +1,29 @@
 import { EventEmitter } from 'node:events';
 import type { ChildProcess } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import { connect, createServer, type AddressInfo, type Server } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { connectPage, EXTENSION, forward, serveRequest, setHostBrowser, type Relay } from '../../src/box/host-browser.js';
+import { connectPage, EXTENSION, forward, hostBrowserToken, serveRequest, setHostBrowser, setHostBrowserToken, TOKEN_PLACEHOLDER, type Relay } from '../../src/box/host-browser.js';
 import { projectPaths } from '../../src/core/paths.js';
 
 const ID = '3f2b8c1e-7d4a-4e9b-9c2f-1a2b3c4d5e6f';
 const page = (relay = 'ws://localhost:41234/extension/abc', id = EXTENSION, path = 'connect.html') =>
   `chrome-extension://${id}/${path}?mcpRelayUrl=${encodeURIComponent(relay)}&client=${encodeURIComponent('{"name":"claude"}')}&token=tok-123`;
 
-let home: string, slot: string;
+let home: string, slot: string, status: string;
+let token: string | null;
+const told = () => readFileSync(status, 'utf8');
 let launched: { profile: string; url: string }[], forwarded: [string, Relay][];
-let clock: number;
+// One clock for the whole file, only ever forward: the node serves a box at most once in a few seconds, and it
+// remembers the last time across tests.
+let clock = Date.now();
 const serve = (profile: string | null = 'Profile 3') => serveRequest(ID, {
   now: () => (clock += 10_000),
   runner: async () => ({ code: 0, stdout: 'DISPLAY=:7\n', stderr: '' }),
   profile: async () => profile,
+  token: async () => token,
   forward: async (id, relay) => { forwarded.push([id, relay]); return 50001; },
   launch: (p, url, env) => { launched.push({ profile: p, url }); expect(env.DISPLAY).toBe(':7'); },
   log: () => undefined,
@@ -30,9 +35,11 @@ beforeEach(() => {
   const tmp = join(projectPaths(ID).boxDir, 'internal', 'tmp');
   mkdirSync(tmp, { recursive: true });
   slot = join(tmp, 'minions-host-browser.url');
+  status = join(tmp, 'minions-host-browser.status');
+  token = null;
   launched = [];
   forwarded = [];
-  clock = Date.now();
+  clock += 120_000;
 });
 afterEach(() => { delete process.env.MINIONS_HOME; rmSync(home, { recursive: true, force: true }); });
 
@@ -57,6 +64,16 @@ describe('connectPage', () => {
     expect(moved.searchParams.get('token')).toBe('tok-123');
     expect(moved.searchParams.get('client')).toBe('{"name":"claude"}');
     expect(new URL(connectPage(page('ws://[::1]:9/extension/abc'), 50001)!.url).searchParams.get('mcpRelayUrl')).toBe('ws://[::1]:50001/extension/abc');
+  });
+
+  it('puts this machine\'s token into the page, and never the placeholder a box sends in its place', () => {
+    const fromBox = page().replace('token=tok-123', `token=${TOKEN_PLACEHOLDER}`);
+    const tokenOf = (text: string, saved: string | null) => new URL(connectPage(text, 50001, saved)!.url).searchParams.get('token');
+    expect(tokenOf(fromBox, 'saved-here-456')).toBe('saved-here-456');
+    expect(tokenOf(fromBox, null)).toBeNull();
+    // A box that holds a token of its own keeps it on a machine that has saved none.
+    expect(tokenOf(page(), null)).toBe('tok-123');
+    expect(tokenOf(page(), 'saved-here-456')).toBe('saved-here-456');
   });
 });
 
@@ -100,6 +117,72 @@ describe('serveRequest', () => {
     expect(await serve(null)).toBe(false);
     expect(launched).toEqual([]);
     expect(forwarded).toEqual([]);
+  });
+});
+
+describe('the extension\'s token', () => {
+  it('is kept on this machine, for the owner alone, and taken with or without its name', async () => {
+    expect(await hostBrowserToken()).toBeNull();
+    // Named as the extension's page shows it; put together here so that no scanner takes it for a real one.
+    await setHostBrowserToken(`  ${['PLAYWRIGHT_MCP_EXTENSION', 'TOKEN'].join('_')}=${['abcDEF', '123-_x'].join('')}\n`);
+    expect(await hostBrowserToken()).toBe('abcDEF123-_x');
+    expect(statSync(join(home, 'host-browser-token')).mode & 0o777).toBe(0o600);
+    await expect(setHostBrowserToken('two words')).rejects.toMatchObject({ code: 'PRECONDITION' });
+    expect(await hostBrowserToken()).toBe('abcDEF123-_x');
+    await setHostBrowserToken(null);
+    expect(await hostBrowserToken()).toBeNull();
+  });
+
+  it('goes to Chrome from here, whatever the box sent', async () => {
+    await setHostBrowser(ID, true);
+    token = 'saved-here-456';
+    writeFileSync(slot, page().replace('token=tok-123', `token=${TOKEN_PLACEHOLDER}`));
+    expect(await serve()).toBe(true);
+    expect(new URL(launched[0]!.url).searchParams.get('token')).toBe('saved-here-456');
+    expect(told()).toContain('opened: ');
+    expect(told()).not.toContain('saved-here-456');
+  });
+});
+
+describe('what the box is told', () => {
+  const ask = (text = page().replace('token=tok-123', `token=${TOKEN_PLACEHOLDER}`)) => writeFileSync(slot, text);
+
+  it('says that the owner has not allowed it, and how they do', async () => {
+    ask();
+    expect(await serve()).toBe(false);
+    expect(told()).toMatch(/^\d{4}-\d\d-\d\dT\S+ off: .*minions box browser on/);
+  });
+
+  it('says when the owner must allow the connection in Chrome, when no profile has the extension, and when the page was another', async () => {
+    await setHostBrowser(ID, true);
+    ask();
+    expect(await serve()).toBe(true);
+    expect(new URL(launched[0]!.url).searchParams.has('token')).toBe(false);
+    expect(told()).toContain('opened, waiting for the owner: ');
+    ask();
+    expect(await serve(null)).toBe(false);
+    expect(told()).toContain('no extension: ');
+    ask('https://example.com/');
+    expect(await serve()).toBe(false);
+    expect(told()).toContain('refused: ');
+  });
+
+  it('is written to a file of its own: a link the box left under that name is removed, not followed', async () => {
+    const outside = join(home, 'outside.txt');
+    writeFileSync(outside, 'kept');
+    symlinkSync(outside, status);
+    ask();
+    expect(await serve()).toBe(false);
+    expect(readFileSync(outside, 'utf8')).toBe('kept');
+    expect(lstatSync(status).isFile()).toBe(true);
+    expect(told()).toContain('off: ');
+    // A folder under that name stays as it is, and the request is still answered as before.
+    rmSync(status);
+    mkdirSync(status);
+    writeFileSync(join(status, 'inside.txt'), 'kept');
+    ask();
+    expect(await serve()).toBe(false);
+    expect(readFileSync(join(status, 'inside.txt'), 'utf8')).toBe('kept');
   });
 });
 

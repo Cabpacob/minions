@@ -8,6 +8,7 @@ import { atomicWrite, ensureRealDir, readJsonIfExists } from '../core/fsutil.js'
 import { credentialStoreDir, projectPaths } from '../core/paths.js';
 import { createPrivate, dataRepoOf, fullName, parseGithubUrl, requirePrivate, sshUrl, visibility, type GithubRepo, type Visibility } from './github.js';
 import { harvest } from './secret-files.js';
+import { hostBrowserToken } from '../box/host-browser.js';
 import { saveExternal } from './external.js';
 import { exportRepos, type BoxGit, type ReposResult } from './repos.js';
 import { boxSecrets, BRANCH, ensureDataRepo, readExcludes, snapshot, type SnapshotResult } from './snapshot.js';
@@ -59,8 +60,8 @@ export async function dataInit(projectId: string, repoPath: string, o: DataDeps 
   return { repository: fullName(data), created: was === 'missing', dryRun: !!o.dryRun, gitDir: paths.dataGitDir, boxDir: paths.boxDir };
 }
 
-// Values the host keeps for the project outside the box: provisioned secrets, the credential file store and the
-// GitHub token the sync itself uses.
+// Values the host keeps for the project outside the box: provisioned secrets, the credential file store, the
+// GitHub token the sync itself uses and the token of the Playwright extension in the owner's Chrome.
 export async function hostSecrets(projectId: string, runner: Runner): Promise<string[]> {
   const values: string[] = [];
   for (const dir of [projectPaths(projectId).secretsDir, join(credentialStoreDir(), projectId)]) {
@@ -73,6 +74,8 @@ export async function hostSecrets(projectId: string, runner: Runner): Promise<st
   }
   const gh = await runner('gh', ['auth', 'token'], { allowFailure: true, timeoutMs: 10_000 });
   if (gh.code === 0) values.push(...harvest(gh.stdout, 'whole'));
+  const chrome = await hostBrowserToken();
+  if (chrome) values.push(...harvest(chrome, 'whole'));
   return values;
 }
 
