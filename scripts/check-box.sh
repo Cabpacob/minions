@@ -156,6 +156,13 @@ check "box pull brings the box commit into the checkout as box/<branch>" "$CLI b
 echo host > "$REPO/host.txt" && git -C "$REPO" add host.txt && git -C "$REPO" -c user.name=check -c user.email=check@example.invalid commit -q -m "from the host"
 check "box push sends a checkout commit into the box as host/<branch>" "$CLI box push | grep -q host/$BRANCH && [ \"\$(in_box git -C /workspace/repo log -1 --format=%s host/$BRANCH)\" = 'from the host' ]"
 
+# The project's image follows every file of .minions/, not the Dockerfile alone.
+echo one > "$REPO/.minions/extra.txt"
+echo 'COPY extra.txt /opt/extra.txt' >> "$REPO/.minions/Dockerfile"
+check "box up builds a file of the image folder into the image" "$CLI box up && [ \"\$(in_box cat /opt/extra.txt)\" = one ]"
+echo two > "$REPO/.minions/extra.txt"
+check "a change to that file alone builds the image again" "$CLI box up | grep -q ': started on' && [ \"\$(in_box cat /opt/extra.txt)\" = two ]"
+
 if [ "$KEEP" = 0 ]; then
   check "box down removes the container" "$CLI box down && ! docker container inspect $NAME"
   check "the box directory stays" "[ -f $BOX/internal/home/a ]"

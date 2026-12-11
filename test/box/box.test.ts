@@ -102,6 +102,27 @@ describe('boxUp', () => {
     expect(did('run')).toHaveLength(1);
   });
 
+  it('builds the project image again when any file next to its Dockerfile changes, and not for box.json', async () => {
+    writeFileSync(join(repo, '.minions', 'Dockerfile'), 'FROM minions-box\nCOPY mcp.json /etc/minions/mcp.json\n');
+    writeFileSync(join(repo, '.minions', 'mcp.json'), '{"mcpServers":{}}');
+    const first = await boxUp(ID, repo, deps());
+    calls = [];
+    expect(await boxUp(ID, repo, deps())).toMatchObject({ started: false, image: first.image });
+    writeFileSync(join(repo, '.minions', 'mcp.json'), '{"mcpServers":{"x":{"command":"x"}}}');
+    const second = await boxUp(ID, repo, deps());
+    expect(second).toMatchObject({ started: true });
+    expect(second.image).not.toBe(first.image);
+    expect(did('build')).toHaveLength(1);
+    mkdirSync(join(repo, '.minions', 'files'));
+    writeFileSync(join(repo, '.minions', 'files', 'start'), '#!/bin/sh\n');
+    expect((await boxUp(ID, repo, deps())).image).not.toBe(second.image);
+    calls = [];
+    writeFileSync(join(repo, '.minions', 'box.json'), '{"memory":"7g"}');
+    const third = await boxUp(ID, repo, deps());
+    expect(third).toMatchObject({ started: true });
+    expect(did('build')).toHaveLength(0);
+  });
+
   it('rebuilds without the cache on request', async () => {
     await boxUp(ID, repo, deps());
     calls = [];

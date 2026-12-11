@@ -338,6 +338,11 @@ GitHub and Claude Code, and prints PASS or FAIL per criterion) and negative chec
   in six seconds, with the token saved on the host and found nowhere in the box. The box image grew from 0.75
   to 1.8 GB.
 
+- **2.14 Done: the project's image follows every file of `.minions/`.** Its tag was made from the Dockerfile
+  alone, so a change to a file the Dockerfile copies (an `mcp.json`, a start script) left the old image in use
+  until someone asked for `box rebuild` (found 2026-12-11). The tag is now made from all files of the folder except `box.json`, which is for the container.
+  *Result:* `scripts/check-box.sh` (67 of 67): a change to a copied file alone builds the image again.
+
 ### Stage 3. Project tools
 
 Done, as `minions project new|add|list|status|remove|doctor` with the templates `base`, `node` and `python`:

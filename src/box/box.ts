@@ -1,8 +1,8 @@
 // The box of a project: its image and its container (docs/design/boxes.md, "Architecture"). Everything the
 // container can write is bind-mounted from box/internal; its root filesystem is read-only.
 import { existsSync } from 'node:fs';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
+import { join, relative } from 'node:path';
 import { MinionsError } from '../core/errors.js';
 import { run, type Runner } from '../core/exec.js';
 import { sha256 } from '../core/fsutil.js';
@@ -57,6 +57,16 @@ async function baseTag(root: string): Promise<string> {
   return `${BASE}:${stamp.slice(0, 12)}`;
 }
 
+// Every file the project's image is built from: the Dockerfile and what it may copy from the folder next to it.
+// box.json is not among them: it is for the container, not for the image.
+async function contextStamp(dir: string): Promise<string> {
+  const names = (await readdir(dir, { recursive: true, withFileTypes: true })).filter((e) => e.isFile())
+    .map((e) => relative(dir, join(e.parentPath, e.name))).filter((n) => n !== 'box.json').sort();
+  const parts: string[] = [];
+  for (const n of names) parts.push(n, sha256(await readFile(join(dir, n))));
+  return parts.join('\n');
+}
+
 // The project's `.minions/Dockerfile` on top of the box image, or the box image itself; built when missing.
 export async function ensureImage(projectId: string, repoPath: string, o: BoxDeps & { rebuild?: boolean } = {}): Promise<string> {
   const runner = o.runner ?? run;
@@ -68,7 +78,7 @@ export async function ensureImage(projectId: string, repoPath: string, o: BoxDep
   }
   const file = join(repoPath, '.minions', 'Dockerfile');
   if (!existsSync(file)) return base;
-  const tag = `${BASE}-${shortId(projectId)}:${sha256(base + (await readFile(file, 'utf8'))).slice(0, 12)}`;
+  const tag = `${BASE}-${shortId(projectId)}:${sha256(base + (await contextStamp(join(repoPath, '.minions')))).slice(0, 12)}`;
   if (o.rebuild || !(await hasImage(tag, runner))) {
     // A project Dockerfile says `FROM minions-box`, and the build is told which image that is. A tag that moves
     // would not do: a build that starts while another one runs gets the image the tag named when that one started.
