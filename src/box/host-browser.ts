@@ -3,16 +3,20 @@
 // the owner's Chrome and carries one local port to the relay inside the box. Only for a project the owner allowed.
 import { spawn, type ChildProcess } from 'node:child_process';
 import { constants } from 'node:fs';
-import { chmod, mkdir, open, readdir, readFile, rm, unlink, writeFile } from 'node:fs/promises';
-import { createServer, type AddressInfo } from 'node:net';
+import { chmod, mkdir, open, readdir, readFile, realpath, rm, unlink, writeFile } from 'node:fs/promises';
+import { createServer, type IncomingMessage } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, posix, relative } from 'node:path';
+import { Duplex } from 'node:stream';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { MinionsError } from '../core/errors.js';
 import { run, type Runner } from '../core/exec.js';
 import { exists } from '../core/fsutil.js';
 import { hostRoot, projectPaths } from '../core/paths.js';
 import { loadRegistry } from '../host/registry.js';
-import { containerName } from './box.js';
+import { boxState, containerName } from './box.js';
+import { stampedRepo } from './config.js';
 
 // "Playwright MCP Bridge" in the Chrome Web Store.
 export const EXTENSION = 'mmlmfjhmonkocbjadbfplnigmagldckm';
@@ -85,20 +89,125 @@ export function connectPage(text: string, port?: number, token?: string | null):
   return { url: url.toString(), relay: found };
 }
 
-/** A free port on the relay's loopback address here that, for a minute, carries connections to the relay inside the box. */
-export function forward(relay: Relay, pipe: (relay: Relay) => ChildProcess): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const server = createServer((socket) => {
-      const child = pipe(relay);
-      socket.pipe(child.stdin!).on('error', () => undefined);
-      child.stdout!.pipe(socket);
-      socket.on('error', () => undefined).on('close', () => child.kill());
-      child.on('error', () => socket.destroy()).on('exit', () => socket.destroy());
-    });
-    server.once('error', reject);
-    server.listen(0, relay.host === '::1' ? '::1' : '127.0.0.1', () => resolve((server.address() as AddressInfo).port));
-    setTimeout(() => server.close(), LISTEN_MS).unref();
+/** A path as the box names it, to the file it is on this machine; null when that is not inside the box. */
+export type PathMap = (boxPath: string, mustExist: boolean) => Promise<string | null>;
+
+// The folders of a box as its container mounts them (src/box/box.ts), the project's own path for its clone first.
+export function boxPaths(boxDir: string, repo?: string): PathMap {
+  const mounts: [string, string][] = [...(repo ? [[repo, 'internal/workspace/repo'] as [string, string]] : []),
+    ['/workspace', 'internal/workspace'], ['/home/agent', 'internal/home'], ['/tmp', 'internal/tmp']];
+  return async (boxPath, mustExist) => {
+    if (typeof boxPath !== 'string' || !boxPath.startsWith('/') || boxPath.includes('\0')) return null;
+    const clean = posix.normalize(boxPath);
+    const mount = mounts.find(([at]) => clean === at || clean.startsWith(`${at}/`));
+    const inside = await realpath(join(boxDir, 'internal')).catch(() => null);
+    if (!mount || !inside) return null;
+    const here = join(boxDir, mount[1], clean.slice(mount[0].length));
+    // A link inside the box may lead out of it: what counts is where the path really ends. A folder that is yet to
+    // be made is judged by the nearest one above it that exists.
+    for (let probe = here; ; probe = dirname(probe)) {
+      const real = await realpath(probe).catch(() => null);
+      if (real === null) { if (mustExist || dirname(probe) === probe) return null; continue; }
+      return real === inside || real.startsWith(`${inside}/`) ? join(real, relative(probe, here)) : null;
+    }
+  };
+}
+
+export type Guarded = { text: string } | { reply: string };
+const COMMANDS = new Set(['chrome.tabs.create', 'chrome.tabs.remove', 'chrome.debugger.attach', 'chrome.debugger.sendCommand']);
+
+/**
+ * What the box's relay may ask of the extension. Chrome takes a file to upload, a folder for downloads and a
+ * `file:` address from its own machine, by path: an agent could name any file of the owner. So each such path is
+ * read as a path of the box and replaced by the file it is here; a path that does not lead into the box, and a
+ * command that is not one of the relay's, is answered with an error instead of being passed on.
+ */
+export async function guardCommand(text: string, map: PathMap): Promise<Guarded> {
+  let message: { id?: unknown; method?: unknown; params?: unknown };
+  try { message = JSON.parse(text) as typeof message; } catch { return { reply: JSON.stringify({ error: 'minions: not a command.' }) }; }
+  const refuse = (why: string): Guarded => ({ reply: JSON.stringify({ id: message?.id, error: `minions: ${why}` }) });
+  if (!message || typeof message !== 'object' || typeof message.method !== 'string') return refuse('not a command.');
+  // A relay speaks in calls of the extension API, with a DevTools command inside one of them; an older one sends the
+  // DevTools command itself.
+  let cdp: { method: string; params: Record<string, unknown> } | null = null;
+  const args = Array.isArray(message.params) ? message.params as unknown[] : [];
+  const object = (v: unknown) => (v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : {});
+  if (message.method === 'chrome.debugger.sendCommand') cdp = { method: String(args[1] ?? ''), params: object(args[2]) };
+  else if (message.method === 'chrome.tabs.create') cdp = { method: 'Target.createTarget', params: object(args[0]) };
+  else if (/^[A-Z][A-Za-z]*\.[A-Za-z]+$/.test(message.method)) cdp = { method: message.method, params: object(message.params) };
+  else if (!COMMANDS.has(message.method)) return refuse(`${message.method} is not a command a box may send to the owner's Chrome.`);
+  if (!cdp) return { text };
+
+  let changed = false;
+  const file = async (v: unknown, mustExist: boolean): Promise<string | null> => (typeof v === 'string' ? map(v, mustExist) : null);
+  const p = cdp.params;
+  const lists: Record<string, unknown>[] = cdp.method === 'Input.dispatchDragEvent' ? [object(p.data)] : [p];
+  for (const holder of lists) {
+    if (!Array.isArray(holder.files)) continue;
+    const here: string[] = [];
+    for (const f of holder.files) {
+      const mapped = await file(f, true);
+      if (mapped === null) return refuse(`${String(f)} is not a file of this box. The owner's Chrome takes a file to upload from the box only: put it under /workspace, /tmp or your home folder and name it by its path here.`);
+      here.push(mapped);
+    }
+    holder.files = here;
+    changed = true;
+  }
+  if (typeof p.downloadPath === 'string') {
+    const mapped = await file(p.downloadPath, false);
+    if (mapped === null) return refuse(`${p.downloadPath} is not a folder of this box: downloads of the owner's Chrome may go into the box only.`);
+    p.downloadPath = mapped;
+    changed = true;
+  }
+  if (typeof p.url === 'string' && /^\s*file:/i.test(p.url)) {
+    let mapped: string | null = null;
+    try { mapped = await file(fileURLToPath(p.url.trim()), true); } catch { mapped = null; }
+    if (mapped === null) return refuse(`${p.url} is not a file of this box: the owner's Chrome opens local files of the box only.`);
+    p.url = pathToFileURL(mapped).href;
+    changed = true;
+  }
+  return { text: changed ? JSON.stringify(message) : text };
+}
+
+/**
+ * A free port on the relay's loopback address here that, for a minute, takes the extension's WebSocket and carries
+ * it to the relay inside the box. What the relay sends goes through `guard`, one message after another.
+ */
+export async function forward(relay: Relay, pipe: (relay: Relay) => ChildProcess, guard: (text: string) => Promise<Guarded> = async (text) => ({ text })): Promise<number> {
+  const { WebSocket, WebSocketServer } = await import('ws');
+  const wss = new WebSocketServer({ noServer: true });
+  const server = createServer((_req, res) => { res.statusCode = 404; res.end(); });
+  server.on('upgrade', (req: IncomingMessage, socket, head) => {
+    const child = pipe(relay);
+    // The connection to the relay is the pipe's two ends; the WebSocket client asks a socket for a few settings.
+    const stream = Duplex.from({ readable: child.stdout!, writable: child.stdin! });
+    const same = () => stream;
+    Object.assign(stream, { setTimeout: same, setNoDelay: same, setKeepAlive: same, ref: same, unref: same });
+    const host = relay.host.includes(':') ? `[${relay.host}]` : relay.host;
+    const up = new WebSocket(`ws://${host}:${relay.port}${req.url ?? '/'}`, { createConnection: () => stream as never, perMessageDeflate: false });
+    const drop = () => { socket.destroy(); up.terminate(); child.kill(); };
+    child.on('error', drop);
+    up.once('error', drop);
+    // The extension is let in once the relay has taken the connection: a port that leads nowhere answers nobody.
+    up.once('open', () => wss.handleUpgrade(req, socket, head, (down) => {
+      const code = (c: number) => (c >= 1000 && c <= 4999 && ![1004, 1005, 1006, 1015].includes(c) ? c : 1000);
+      const end = (c: number, reason: Buffer) => { for (const w of [down, up]) if (w.readyState === WebSocket.OPEN) w.close(code(c), reason.subarray(0, 120)); child.kill(); };
+      let queue = Promise.resolve();
+      up.on('message', (data, binary) => {
+        queue = queue.then(async () => {
+          if (binary) { down.send(data, { binary: true }); return; }
+          const g = await guard(data.toString());
+          if ('text' in g) down.send(g.text); else up.send(g.reply);
+        }).catch(() => end(1011, Buffer.from('')));
+      });
+      down.on('message', (data, binary) => { if (up.readyState === WebSocket.OPEN) up.send(data, { binary }); });
+      down.on('close', end).on('error', () => end(1011, Buffer.from('')));
+      up.off('error', drop).on('close', end).on('error', () => end(1011, Buffer.from('')));
+    }));
   });
+  await new Promise<void>((resolve, reject) => { server.once('error', reject); server.listen(0, relay.host === '::1' ? '::1' : '127.0.0.1', resolve); });
+  setTimeout(() => server.close(), LISTEN_MS).unref();
+  return (server.address() as AddressInfo).port;
 }
 
 const boxPipe = (projectId: string) => (relay: Relay) =>
@@ -183,7 +292,10 @@ export async function serveRequest(projectId: string, o: BrowserDeps = {}): Prom
     return false;
   }
   const token = await (o.token ?? hostBrowserToken)();
-  const local = await (o.forward ?? ((id, relay) => forward(relay, boxPipe(id))))(projectId, page.relay);
+  const local = await (o.forward ?? (async (id, relay) => {
+    const map = boxPaths(projectPaths(id).boxDir, stampedRepo((await boxState(id, o.runner ?? run).catch(() => null))?.config ?? ''));
+    return forward(relay, boxPipe(id), (text) => guardCommand(text, map));
+  }))(projectId, page.relay);
   const target = connectPage(text, local, token)!;
   (o.launch ?? launchChrome)(profile, target.url, await desktopEnv(o.runner ?? run));
   await tell(projectId, new URL(target.url).searchParams.has('token')

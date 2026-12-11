@@ -18,6 +18,10 @@ your tool list shows.
 - `host-browser` is the owner's own Chrome on their machine, with their sign-ins. What you do there, you do as
   the owner: use it only for what needs their sign-ins or refuses a headless browser.
 
+A file you upload through `host-browser`, a folder you download into and a `file:` page you open there are
+taken from this box, by the path they have here; a path outside `/workspace`, `/tmp`, your home folder and the
+project's clone is refused.
+
 `host-browser` connects only while the owner allows it for this project. When a call to it fails or does not
 connect, read `/tmp/minions-host-browser.status`: the owner's machine writes there what became of the request.
 Tell the owner what it says. Only the owner can allow it (the Chrome switch of the project in the minions web

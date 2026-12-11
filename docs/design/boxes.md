@@ -150,8 +150,20 @@ are not among what a paired machine may ask.
   file is written under a name the box may have taken for something else, so that name is removed and made anew,
   never followed.
 
-An agent that may use the owner's Chrome acts on websites as the owner. That is the purpose, and the reason for
-the switch.
+- **Chrome takes files from the box only.** The extension passes on nearly every DevTools command of the relay,
+  and Chrome reads a file to upload, a folder for downloads and a `file:` address from its own machine, by path.
+  Found 2026-12-11: an upload of `/tmp/x` from a box put the owner's `/tmp/x` into the page, and a path of the
+  box that the owner's machine does not have uploaded nothing, without an error. An agent could so send any file
+  of the owner to a website. The node therefore does not pipe the relay's bytes: it takes the extension's
+  WebSocket itself, opens its own to the relay, and reads every command of the box. A path in a file input, in a
+  dragged file, in a download folder or in a `file:` address is read as a path of the box (`/workspace`,
+  `/home/agent`, `/tmp`, the project's own path for its clone) and replaced by the file it is on this machine,
+  wherever links lead as long as they end inside the box; any other path, and any call that is not one of the four
+  the relay makes, is answered with an error and not passed on. So an upload works without a link on the host,
+  and a file of the owner outside the box cannot be named.
+
+An agent that may use the owner's Chrome acts on websites as the owner: it reads and does there what the owner
+could. That is the purpose, and the reason for the switch. It does not reach the owner's files.
 
 ## Other machines in the network
 
@@ -342,6 +354,12 @@ GitHub and Claude Code, and prints PASS or FAIL per criterion) and negative chec
   alone, so a change to a file the Dockerfile copies (an `mcp.json`, a start script) left the old image in use
   until someone asked for `box rebuild` (found 2026-12-11). The tag is now made from all files of the folder except `box.json`, which is for the container.
   *Result:* `scripts/check-box.sh` (67 of 67): a change to a copied file alone builds the image again.
+
+- **2.15 Done: the owner's Chrome takes files from the box only** (see "Host browser"). *Result (2026-12-12):*
+  `test/box/host-browser.test.ts` (paths written in a dozen ways, links out of the box, both forms of a command,
+  the carrier with a stand-in relay); one real run through the owner's Chrome before and after: a file with the
+  same path in the box and on the machine came from the machine before and comes from the box now, and
+  `/etc/hostname` is refused with a message the agent can act on.
 
 ### Stage 3. Project tools
 

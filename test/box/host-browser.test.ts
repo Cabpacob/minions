@@ -1,11 +1,12 @@
 import { EventEmitter } from 'node:events';
 import type { ChildProcess } from 'node:child_process';
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
-import { connect, createServer, type AddressInfo, type Server } from 'node:net';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { connect, type AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { connectPage, EXTENSION, forward, hostBrowserToken, serveRequest, setHostBrowser, setHostBrowserToken, TOKEN_PLACEHOLDER, type Relay } from '../../src/box/host-browser.js';
+import { WebSocket, WebSocketServer } from 'ws';
+import { boxPaths, connectPage, EXTENSION, forward, guardCommand, hostBrowserToken, serveRequest, setHostBrowser, setHostBrowserToken, TOKEN_PLACEHOLDER, type Relay } from '../../src/box/host-browser.js';
 import { projectPaths } from '../../src/core/paths.js';
 
 const ID = '3f2b8c1e-7d4a-4e9b-9c2f-1a2b3c4d5e6f';
@@ -229,27 +230,145 @@ describe('what the box puts in the place of a request', () => {
   });
 });
 
-describe('forward', () => {
-  let echo: Server;
-  afterEach(() => { echo?.close(); });
+describe('boxPaths', () => {
+  let box: string, map: ReturnType<typeof boxPaths>;
+  beforeEach(() => {
+    box = projectPaths(ID).boxDir;
+    for (const d of ['internal/workspace/repo/output', 'internal/home', 'internal/tmp']) mkdirSync(join(box, d), { recursive: true });
+    writeFileSync(join(box, 'internal/workspace/repo/output/cv.pdf'), 'cv');
+    writeFileSync(join(box, 'internal/tmp/t.txt'), 't');
+    map = boxPaths(box, '/app');
+  });
 
-  it('carries a local connection to the port behind the pipe', async () => {
-    echo = createServer((s) => s.on('data', (d) => s.write(`echo:${d}`)));
-    await new Promise<void>((resolve) => echo.listen(0, '127.0.0.1', resolve));
-    const target = (echo.address() as AddressInfo).port;
-    // Stands in for `docker exec -i <box> node -e ...`: a process whose stdin and stdout are the connection.
-    const pipe = (relay: Relay) => {
-      const s = connect(relay.port, relay.host);
-      const child = new EventEmitter() as ChildProcess;
-      Object.assign(child, { stdin: s, stdout: s, kill: () => s.destroy() });
-      return child;
-    };
-    const local = await forward({ host: '127.0.0.1', port: target }, pipe);
+  it('reads a path of the box as the file it is on this machine', async () => {
+    const real = realpathSync(box);
+    expect(await map('/workspace/repo/output/cv.pdf', true)).toBe(join(real, 'internal/workspace/repo/output/cv.pdf'));
+    expect(await map('/app/output/cv.pdf', true)).toBe(join(real, 'internal/workspace/repo/output/cv.pdf'));
+    expect(await map('/tmp/t.txt', true)).toBe(join(real, 'internal/tmp/t.txt'));
+    expect(await map('/tmp/new/folder', false)).toBe(join(real, 'internal/tmp/new/folder'));
+    expect(await boxPaths(box)('/app/output/cv.pdf', true)).toBeNull();
+  });
+
+  it('knows no path outside the box, however it is written', async () => {
+    writeFileSync(join(home, 'secret.txt'), 'secret');
+    symlinkSync(join(home, 'secret.txt'), join(box, 'internal/tmp/link.txt'));
+    symlinkSync(home, join(box, 'internal/tmp/out'));
+    for (const path of ['/etc/passwd', '/home/ada/.ssh/id_ed25519', '/workspace/../etc/passwd', '/tmp/../../etc/passwd', 'tmp/t.txt', '', '/tmp/t.txt\0x',
+      '/tmp/link.txt', '/tmp/out/secret.txt', '/tmp/missing.txt', '/workspacex/a', '/apparent/a']) {
+      expect(await map(path, true), path).toBeNull();
+    }
+    // A folder that would be made through a link out of the box is none of the box either.
+    expect(await map('/tmp/out/downloads', false)).toBeNull();
+  });
+});
+
+describe('guardCommand', () => {
+  let box: string, real: string;
+  const guard = (message: unknown) => guardCommand(typeof message === 'string' ? message : JSON.stringify(message), boxPaths(box, '/app'));
+  const passed = async (message: unknown) => { const g = await guard(message); return 'text' in g ? JSON.parse(g.text) as { params: unknown[] } : null; };
+  const send = (method: string, params: unknown, id = 7) => ({ id, method: 'chrome.debugger.sendCommand', params: [{ tabId: 3 }, method, params] });
+  beforeEach(() => {
+    box = projectPaths(ID).boxDir;
+    for (const d of ['internal/workspace/repo/output', 'internal/home', 'internal/tmp']) mkdirSync(join(box, d), { recursive: true });
+    writeFileSync(join(box, 'internal/workspace/repo/output/cv.pdf'), 'cv');
+    writeFileSync(join(box, 'internal/workspace/repo/page.html'), '<p>');
+    writeFileSync(join(home, 'secret.txt'), 'secret');
+    real = realpathSync(box);
+  });
+
+  it('passes what does not name a file, untouched', async () => {
+    for (const message of [send('Page.navigate', { url: 'https://example.com/?next=file:///etc/passwd' }), send('Runtime.callFunctionOn', { arguments: [{ value: { files: ['/etc/passwd'], downloadPath: '/etc' } }] }),
+      { id: 1, method: 'chrome.tabs.create', params: [{ url: 'https://example.com/', active: true }] }, { id: 2, method: 'chrome.tabs.remove', params: [3] }, { id: 3, method: 'chrome.debugger.attach', params: [{ tabId: 3 }, '1.3'] }]) {
+      const text = JSON.stringify(message);
+      expect(await guard(text), text).toEqual({ text });
+    }
+  });
+
+  it('gives Chrome the box\'s file for a path of the box', async () => {
+    expect((await passed(send('DOM.setFileInputFiles', { files: ['/app/output/cv.pdf'], backendNodeId: 5 })))!.params[2]).toEqual({ files: [join(real, 'internal/workspace/repo/output/cv.pdf')], backendNodeId: 5 });
+    expect((await passed(send('Input.dispatchDragEvent', { type: 'drop', data: { items: [], files: ['/workspace/repo/output/cv.pdf'] } })))!.params[2]).toMatchObject({ data: { files: [join(real, 'internal/workspace/repo/output/cv.pdf')] } });
+    expect((await passed(send('Page.setDownloadBehavior', { behavior: 'allow', downloadPath: '/tmp/downloads-1' })))!.params[2]).toEqual({ behavior: 'allow', downloadPath: join(real, 'internal/tmp/downloads-1') });
+    expect((await passed({ id: 4, method: 'chrome.tabs.create', params: [{ url: 'file:///app/page.html' }] }))!.params[0]).toEqual({ url: `file://${join(real, 'internal/workspace/repo/page.html')}` });
+    // An older relay sends the DevTools command itself.
+    expect(await passed({ id: 5, sessionId: 's', method: 'DOM.setFileInputFiles', params: { files: ['/app/output/cv.pdf'] } })).toMatchObject({ sessionId: 's', params: { files: [join(real, 'internal/workspace/repo/output/cv.pdf')] } });
+  });
+
+  it('answers with an error, and passes nothing on, for a file of the owner\'s machine', async () => {
+    const refused = async (message: unknown) => { const g = await guard(message); return 'reply' in g ? JSON.parse(g.reply) as { id: number; error: string } : null; };
+    for (const files of [[join(home, 'secret.txt')], ['/etc/passwd'], ['/app/output/cv.pdf', '/etc/passwd'], ['/app/missing.pdf'], [42]]) {
+      expect(await refused(send('DOM.setFileInputFiles', { files })), JSON.stringify(files)).toMatchObject({ id: 7, error: expect.stringContaining('not a file of this box') });
+    }
+    expect(await refused(send('Input.dispatchDragEvent', { data: { files: ['/etc/passwd'] } }))).toMatchObject({ id: 7 });
+    expect(await refused(send('Page.setDownloadBehavior', { behavior: 'allow', downloadPath: '/home/ada/.config/autostart' }))).toMatchObject({ error: expect.stringContaining('downloads') });
+    // A path under /tmp is the box's /tmp, never this machine's.
+    if (home.startsWith('/tmp/')) expect((await passed(send('Page.setDownloadBehavior', { behavior: 'allow', downloadPath: join(home, 'autostart') })))!.params[2]).toMatchObject({ downloadPath: join(real, 'internal/tmp', home.slice(5), 'autostart') });
+    expect(await refused(send('Browser.setDownloadBehavior', { behavior: 'allow', downloadPath: '/etc' }))).toMatchObject({ id: 7 });
+    for (const url of ['file:///etc/passwd', ' FILE:///etc/passwd', `file://${join(home, 'secret.txt')}`, 'file:///app/missing.html']) {
+      expect(await refused(send('Page.navigate', { url })), url).toMatchObject({ id: 7, error: expect.stringContaining('local files of the box only') });
+      expect(await refused({ id: 9, method: 'chrome.tabs.create', params: [{ url }] }), url).toMatchObject({ id: 9 });
+      expect(await refused({ id: 9, method: 'Target.createTarget', params: { url } }), url).toMatchObject({ id: 9 });
+    }
+  });
+
+  it('refuses what is not one of the relay\'s commands', async () => {
+    for (const message of [{ id: 1, method: 'chrome.cookies.getAll', params: [{}] }, { id: 1, method: 'chrome.tabs.update', params: [3, { url: 'file:///etc/passwd' }] }, { id: 1, method: 'forwardCDPCommand', params: { method: 'DOM.setFileInputFiles', params: { files: ['/etc/passwd'] } } },
+      { id: 1 }, { id: 1, method: 5 }, [1], 'no json', 'null']) {
+      const g = await guard(message);
+      expect('reply' in g, JSON.stringify(message)).toBe(true);
+    }
+  });
+});
+
+describe('forward', () => {
+  let relayServer: WebSocketServer;
+  afterEach(() => { relayServer?.close(); });
+  // Stands in for `docker exec -i <box> node -e ...`: a process whose stdin and stdout are the connection.
+  const pipe = (relay: Relay) => {
+    const s = connect(relay.port, relay.host);
+    const child = new EventEmitter() as ChildProcess;
+    Object.assign(child, { stdin: s, stdout: s, kill: () => s.destroy() });
+    return child;
+  };
+  const opened = (ws: WebSocket) => new Promise<boolean>((resolve) => { ws.on('open', () => resolve(true)); ws.on('error', () => resolve(false)); });
+  const next = (ws: WebSocket) => new Promise<string>((resolve) => ws.once('message', (d) => resolve(String(d))));
+
+  it('carries the extension\'s WebSocket to the relay behind the pipe, with the relay\'s commands through the guard', async () => {
+    relayServer = new WebSocketServer({ port: 0, host: '127.0.0.1' });
+    await new Promise<void>((resolve) => relayServer.once('listening', () => resolve()));
+    const target = (relayServer.address() as AddressInfo).port;
+    const atRelay = new Promise<{ ws: WebSocket; path: string }>((resolve) => relayServer.once('connection', (ws, req) => resolve({ ws, path: req.url ?? '' })));
+    const guard = async (text: string) => (text.includes('forbidden') ? { reply: '{"id":2,"error":"minions: no"}' } : { text: text.replace('/app/', '/host/') });
+    const local = await forward({ host: '127.0.0.1', port: target }, pipe, guard);
     expect(local).not.toBe(target);
-    const answer = await new Promise<string>((resolve) => {
-      const c = connect(local, '127.0.0.1', () => c.write('hello'));
-      c.on('data', (d) => { resolve(String(d)); c.destroy(); });
-    });
-    expect(answer).toBe('echo:hello');
+    const extension = new WebSocket(`ws://127.0.0.1:${local}/extension/abc`);
+    expect(await opened(extension)).toBe(true);
+    const relay = await atRelay;
+    expect(relay.path).toBe('/extension/abc');
+    // The relay's command reaches the extension as the guard made it; the extension's answer reaches the relay as it is.
+    let got = next(extension);
+    relay.ws.send('{"id":1,"files":["/app/cv.pdf"]}');
+    expect(await got).toBe('{"id":1,"files":["/host/cv.pdf"]}');
+    let back = next(relay.ws);
+    extension.send('{"id":1,"result":{"from":"/app/x"}}');
+    expect(await back).toBe('{"id":1,"result":{"from":"/app/x"}}');
+    // A refused command comes back to the relay with the error, and the next one still passes, in order.
+    back = next(relay.ws);
+    got = next(extension);
+    relay.ws.send('{"id":2,"method":"forbidden"}');
+    relay.ws.send('{"id":3}');
+    expect(await back).toBe('{"id":2,"error":"minions: no"}');
+    expect(await got).toBe('{"id":3}');
+    const closed = new Promise<number>((resolve) => relay.ws.once('close', (code) => resolve(code)));
+    extension.close(1000);
+    expect(await closed).toBe(1000);
+  });
+
+  it('answers nobody on a port whose relay is not there', async () => {
+    relayServer = new WebSocketServer({ port: 0, host: '127.0.0.1' });
+    await new Promise<void>((resolve) => relayServer.once('listening', () => resolve()));
+    const gone = (relayServer.address() as AddressInfo).port;
+    await new Promise<void>((resolve) => relayServer.close(() => resolve()));
+    const local = await forward({ host: '127.0.0.1', port: gone }, pipe);
+    expect(await opened(new WebSocket(`ws://127.0.0.1:${local}/extension/abc`))).toBe(false);
   });
 });
