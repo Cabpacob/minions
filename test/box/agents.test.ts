@@ -10,10 +10,12 @@ const ID = '3f2b8c1e-7d4a-4e9b-9c2f-1a2b3c4d5e6f';
 const ok = (stdout = ''): RunResult => ({ code: 0, stdout, stderr: '' });
 let home: string;
 let calls: string[][];
-let state: { box: boolean; sessions: Set<string>; config?: string };
+let state: { box: boolean; sessions: Set<string>; config?: string; claude?: string };
 const runner: Runner = async (_cmd, args) => {
   calls.push(args);
   if (args[0] === 'container') return state.box ? ok(`true img ${state.config ?? ''}\n`) : { code: 1, stdout: '', stderr: '' };
+  // Claude Code's folder inside the box; an image may move it.
+  if (args[2] === 'sh') return existsSync(join(state.claude ?? join(projectPaths(ID).boxDir, 'internal', 'home', '.claude'), args.at(-1)!)) ? ok() : { code: 1, stdout: '', stderr: '' };
   if (args.includes('list-sessions')) return state.sessions.size ? ok([...state.sessions].join('\n')) : { code: 1, stdout: '', stderr: 'no server' };
   if (args.includes('new-session')) state.sessions.add(args[args.indexOf('-s') + 1]!);
   if (args.includes('kill-session')) state.sessions.delete(args.at(-1)!.slice(1));
@@ -81,6 +83,18 @@ describe('agents', () => {
     expect(await agentStart(ID, 'a', { runner })).toMatchObject({ started: true, resumed: true });
     expect(started()[0]!.slice(-2)).toEqual(['--resume', session]);
     expect(await agentStart(ID, 'a', { runner })).toMatchObject({ started: false });
+  });
+
+  it('finds the dialog where the box\'s Claude Code keeps it', async () => {
+    await agentNew(ID, 'a', { runner });
+    const session = started()[0]!.at(-1)!;
+    state.sessions.clear();
+    state.claude = join(home, 'moved');
+    mkdirSync(join(state.claude, 'projects', '-workspace-repo'), { recursive: true });
+    writeFileSync(join(state.claude, 'projects', '-workspace-repo', `${session}.jsonl`), '{}\n');
+    calls = [];
+    expect(await agentStart(ID, 'a', { runner })).toMatchObject({ started: true, resumed: true });
+    expect(calls.find((c) => c[2] === 'sh')).toEqual(['exec', expect.any(String), 'sh', '-c', expect.stringContaining('${CLAUDE_CONFIG_DIR:-$HOME/.claude}'), `projects/-workspace-repo/${session}.jsonl`]);
   });
 
   it('stops only the named session and keeps the agent', async () => {

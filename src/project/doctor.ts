@@ -1,7 +1,7 @@
 // `minions project doctor`: what a machine and a project need for boxes to work (docs/design/boxes.md, step 3.5).
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
-import { boxState } from '../box/box.js';
+import { boxState, claudeHas } from '../box/box.js';
 import { run, type Runner } from '../core/exec.js';
 import { readJsonIfExists } from '../core/fsutil.js';
 import { projectPaths } from '../core/paths.js';
@@ -43,7 +43,7 @@ export async function doctor(projectId: string | null, o: { runner?: Runner; now
   const hours = last ? ((o.now ?? (() => new Date()))().getTime() - Date.parse(last.at)) / 3_600_000 : Infinity;
   const fresh = !!last && !last.error && hours < 24;
   out.push({ name: 'last sync', ok: fresh, detail: last ? `${last.at}${last.error ? `, failed: ${last.error.message}` : last.pushed ? ', pushed' : ', not pushed'}` : 'never', ...(fresh ? {} : { hint: 'Run `minions data sync` and read what it says.' }) });
-  const loggedIn = existsSync(join(paths.boxDir, 'internal', 'home', '.claude', '.credentials.json'));
+  const loggedIn = state?.running ? await claudeHas(projectId, '.credentials.json', runner) : existsSync(join(paths.boxDir, 'internal', 'home', '.claude', '.credentials.json'));
   out.push({ name: 'Claude login in the box', ok: loggedIn, detail: loggedIn ? 'present' : 'missing', ...(loggedIn ? {} : { hint: 'Create an agent, attach to it and run /login: `minions agent new`, then `minions agent attach agent-1`.' }) });
   return out;
 }

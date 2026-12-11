@@ -84,6 +84,11 @@ export async function boxState(projectId: string, runner: Runner = run): Promise
   return { running: running === 'true', image: image ?? '', config: config.join(' ') };
 }
 
+// Whether Claude Code in the box has this file in its own folder: the box is asked, since a project's image may
+// move that folder (CLAUDE_CONFIG_DIR).
+export const claudeHas = async (projectId: string, file: string, runner: Runner = run): Promise<boolean> =>
+  (await runner('docker', ['exec', containerName(projectId), 'sh', '-c', 'test -f "${CLAUDE_CONFIG_DIR:-$HOME/.claude}/$0"', file], { allowFailure: true })).code === 0;
+
 export async function boxUp(projectId: string, repoPath: string, o: BoxDeps & { rebuild?: boolean } = {}) {
   const runner = o.runner ?? run;
   await requireDocker(runner);

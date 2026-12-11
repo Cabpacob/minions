@@ -43,7 +43,8 @@ the node, the external agent and Docker.
   `box/external`. It has no Docker socket and no SSH keys; it manages its box through a fixed set of `minions`
   commands.
 - The project's image is `.minions/Dockerfile` in the main repository (`FROM` the minions box image), built by the
-  node.
+  node. It may move Claude Code's folder (`ENV CLAUDE_CONFIG_DIR=...`): minions asks the box where an agent's
+  dialog and the login are, and the hook that masks a tool's output reads the login from that folder.
 - A project that needs more than the default container says so in `.minions/box.json`, next to the Dockerfile:
   `memory` and `shm` (sizes like `8g`), `cpus`, `ports` (numbers from 1024; each is published on this machine's
   loopback only, under the same number) and `repo` (one more path at which the project's clone is mounted, for
@@ -290,6 +291,12 @@ GitHub and Claude Code, and prints PASS or FAIL per criterion) and negative chec
   and shared memory are the project's, the port answers on 127.0.0.1 and on no other address of the machine,
   the container is as locked down as before, and a path of the system is refused with the container left running.
   The same script against the build before this step fails seven of these.
+- **2.11 Done: an image that moves Claude Code's folder** (`CLAUDE_CONFIG_DIR`, see "Architecture"). Until then
+  minions looked for an agent's dialog and for the login in `box/internal/home/.claude` on the host, and the
+  output hook read the login from `~/.claude`: in such an image an agent would start a new dialog instead of
+  continuing its own, and the login would not be masked in a tool's output. *Result (2026-12-11):* live in
+  `scripts/check-box.sh` (60 of 60), in an image with the folder moved: `agent start` continues the dialog kept
+  there, and the hook masks a login value kept there.
 
 ### Stage 3. Project tools
 

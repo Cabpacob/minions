@@ -43,6 +43,15 @@ describe('maskOutputHook', () => {
     expect(parsed.hookSpecificOutput.updatedToolOutput.stderr).toBe('');
   });
 
+  it('knows the Claude login also when the image moved Claude Code\'s folder', async () => {
+    const login = tok('fake-', 'login-', 'token-987654');
+    mkdirSync(join(tmp, 'moved'));
+    writeFileSync(join(tmp, 'moved', '.credentials.json'), JSON.stringify({ claudeAiOauth: { accessToken: login } }));
+    const input = JSON.stringify({ cwd: join(tmp, 'repo'), tool_response: { stdout: `it is ${login}`, stderr: '' } });
+    expect(await maskOutputHook(input, env())).toBeNull();
+    expect(JSON.parse((await maskOutputHook(input, { ...env(), CLAUDE_CONFIG_DIR: join(tmp, 'moved') }))!).hookSpecificOutput.updatedToolOutput.stdout).not.toContain(login);
+  });
+
   it('says nothing when there is nothing to mask', async () => {
     expect(await maskOutputHook(JSON.stringify({ cwd: join(tmp, 'repo'), tool_response: { stdout: 'hello', stderr: '' } }), env())).toBeNull();
     expect(await maskOutputHook(JSON.stringify({ cwd: join(tmp, 'repo') }), env())).toBeNull();

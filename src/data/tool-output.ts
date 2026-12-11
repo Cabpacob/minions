@@ -7,8 +7,8 @@ import { knownForms, maskBuffer } from './mask.js';
 import { harvest, secretKind } from './secret-files.js';
 
 // The secret files an agent is most likely to print: the Claude login and the env files of its directory.
-export async function nearbySecrets(home: string, cwd: string): Promise<string[]> {
-  const files = [join(home, '.claude', '.credentials.json'), join(home, '.claude.json'),
+export async function nearbySecrets(home: string, cwd: string, config = join(home, '.claude')): Promise<string[]> {
+  const files = [join(config, '.credentials.json'), join(config, '.claude.json'), join(home, '.claude.json'),
     ...(await readdir(cwd).catch(() => [] as string[])).filter((n) => secretKind(n) === 'structured').map((n) => join(cwd, n))];
   const values: string[] = [];
   for (const f of files) values.push(...harvest(await readFile(f, 'utf8').catch(() => ''), 'structured'));
@@ -36,6 +36,6 @@ export function maskResponse(response: unknown, known: Iterable<string>): { resp
 export async function maskOutputHook(stdin: string, env: NodeJS.ProcessEnv = process.env): Promise<string | null> {
   const input = JSON.parse(stdin) as { tool_response?: unknown; cwd?: string };
   if (input.tool_response === undefined) return null;
-  const r = maskResponse(input.tool_response, await nearbySecrets(env.HOME ?? '/home/agent', input.cwd ?? process.cwd()));
+  const r = maskResponse(input.tool_response, await nearbySecrets(env.HOME ?? '/home/agent', input.cwd ?? process.cwd(), env.CLAUDE_CONFIG_DIR || undefined));
   return r.masked ? JSON.stringify({ hookSpecificOutput: { hookEventName: 'PostToolUse', updatedToolOutput: r.response } }) : null;
 }

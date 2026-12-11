@@ -7,7 +7,7 @@ import { MinionsError } from '../core/errors.js';
 import { run, type Runner } from '../core/exec.js';
 import { atomicWrite, readJsonIfExists } from '../core/fsutil.js';
 import { projectPaths } from '../core/paths.js';
-import { boxState, containerName, type BoxState } from './box.js';
+import { boxState, claudeHas, containerName, type BoxState } from './box.js';
 import { stampedRepo } from './config.js';
 import { REPO_DIR } from './seed.js';
 import { COORDINATOR, teamOn, teamRunning, teamStart, teamStop, WORKERS } from './team.js';
@@ -28,9 +28,8 @@ const tmux = (projectId: string, args: string[]) => ['exec', containerName(proje
 export const attachArgs = (projectId: string, name: string, term = process.env.TERM ?? 'xterm-256color') =>
   ['exec', '-it', '-e', `TERM=${term}`, containerName(projectId), 'tmux', '-L', SOCKET, '-u', 'attach', '-t', `=${name}`];
 
-// Claude Code keeps a dialog in ~/.claude/projects/<cwd, every other character as a dash>/<session id>.jsonl.
-const transcript = (projectId: string, a: Agent) =>
-  join(projectPaths(projectId).boxDir, 'internal', 'home', '.claude', 'projects', a.cwd.replace(/[^A-Za-z0-9]/g, '-'), `${a.session}.jsonl`);
+// Claude Code keeps a dialog in its folder as projects/<cwd, every other character as a dash>/<session id>.jsonl.
+const dialog = (a: Agent) => `projects/${a.cwd.replace(/[^A-Za-z0-9]/g, '-')}/${a.session}.jsonl`;
 
 async function requireBox(projectId: string, runner: Runner): Promise<NonNullable<BoxState>> {
   const box = await boxState(projectId, runner);
@@ -50,7 +49,7 @@ export async function agentStart(projectId: string, name: string, o: AgentDeps =
   if (!agent) throw new MinionsError('NOT_FOUND', `No agent named ${name}.`, 'See `minions agent list`, or create one with `minions agent new`.');
   await requireBox(projectId, runner);
   if ((await running(projectId, runner)).has(name)) return { name, started: false, resumed: false };
-  const resumed = existsSync(transcript(projectId, agent));
+  const resumed = await claudeHas(projectId, dialog(agent), runner);
   await runner('docker', tmux(projectId, ['new-session', '-d', '-s', name, '-x', '200', '-y', '50', '-c', agent.cwd,
     'claude', '--mcp-config', MCP_CONFIG, resumed ? '--resume' : '--session-id', agent.session]));
   return { name, started: true, resumed };

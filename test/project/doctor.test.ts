@@ -11,7 +11,7 @@ const ok = (stdout = '', stderr = ''): RunResult => ({ code: 0, stdout, stderr }
 const no: RunResult = { code: 1, stdout: '', stderr: '' };
 let home: string;
 let missing: Set<string>;
-let state: { box: boolean; visibility: string; scopes: string };
+let state: { box: boolean; visibility: string; scopes: string; login?: boolean };
 const runner: Runner = async (cmd, args) => {
   if (missing.has(cmd)) throw new Error('ENOENT');
   const a = args.join(' ');
@@ -19,6 +19,7 @@ const runner: Runner = async (cmd, args) => {
   if (cmd === 'gh' && a.startsWith('api repos/')) return ok(`${state.visibility}\n`);
   if (cmd === 'ssh') return { code: 1, stdout: '', stderr: "Hi ada! You've successfully authenticated, but GitHub does not provide shell access." };
   if (cmd === 'docker' && args[0] === 'container') return state.box ? ok('true minions-box:abc\n') : no;
+  if (cmd === 'docker' && args[0] === 'exec') return state.login && args.at(-1) === '.credentials.json' ? ok() : no;
   if (cmd === 'git' && a.includes('remote get-url')) return ok('git@github.com:ada/app-data.git\n');
   return ok(`${cmd} 1.0`);
 };
@@ -47,16 +48,20 @@ describe('doctor', () => {
 
   it('checks a project: box, private data repository, a fresh sync and the Claude login', async () => {
     writeFileSync(join(projectPaths(ID).dir, 'minions-sync.json'), JSON.stringify({ at: '2026-12-10T11:00:00Z', pushed: true }));
-    writeFileSync(join(projectPaths(ID).boxDir, 'internal', 'home', '.claude', '.credentials.json'), '{}');
+    // A running box is asked, since its image may move Claude Code's folder; a stopped one is looked at on disk.
+    state.login = true;
     const c = await byName(ID);
     for (const n of ['box', 'data repository', 'last sync', 'Claude login in the box']) expect(c[n], n).toMatchObject({ ok: true });
     state = { ...state, box: false, visibility: 'public' };
     writeFileSync(join(projectPaths(ID).dir, 'minions-sync.json'), JSON.stringify({ at: '2026-12-01T11:00:00Z', error: { code: 'X', message: 'big file' } }));
-    rmSync(join(projectPaths(ID).boxDir, 'internal', 'home', '.claude', '.credentials.json'));
     const bad = await byName(ID);
     expect(bad.box).toMatchObject({ ok: false, hint: expect.stringContaining('minions box up') });
     expect(bad['data repository']).toMatchObject({ ok: false, detail: 'ada/app-data is public' });
     expect(bad['last sync']).toMatchObject({ ok: false, detail: expect.stringContaining('big file') });
     expect(bad['Claude login in the box']).toMatchObject({ ok: false });
+    writeFileSync(join(projectPaths(ID).boxDir, 'internal', 'home', '.claude', '.credentials.json'), '{}');
+    expect((await byName(ID))['Claude login in the box']).toMatchObject({ ok: true });
+    state = { ...state, box: true, login: false };
+    expect((await byName(ID))['Claude login in the box']).toMatchObject({ ok: false });
   });
 });

@@ -92,12 +92,22 @@ check "nothing was written outside the mounts (docker diff is empty)" "[ -z \"\$
 
 # The project's own image: .minions/Dockerfile on top of the box image.
 mkdir -p "$REPO/.minions"
-printf 'FROM minions-box\nRUN echo project > /opt/project-marker\n' > "$REPO/.minions/Dockerfile"
+printf 'FROM minions-box\nRUN echo project > /opt/project-marker\nENV CLAUDE_CONFIG_DIR=/workspace/claude\n' > "$REPO/.minions/Dockerfile"
 check "box up builds the project Dockerfile and replaces the container" "$CLI box up | grep -q ': started on minions-box-${ID:0:8}:'"
 check "the project's layer is in the container" "[ \"\$(in_box cat /opt/project-marker)\" = project ]"
 check "files in the box survived the new container" "[ \"\$(in_box cat /home/agent/a /workspace/b)\" = \"\$(printf 'a\nb')\" ]"
 check "the agents are listed as stopped after the new container" "[ \"\$($CLI agent list | grep -v ^external | grep -c stopped)\" = 2 ]"
 check "agent start brings agent-1 back" "$CLI agent start agent-1 | grep -q 'agent-1: started' && in_box tmux -L agents has-session -t =agent-1"
+# The image moved Claude Code's folder (CLAUDE_CONFIG_DIR): a dialog and the login are looked for there.
+SESSION="$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).agents.docs.session)' "$BOX/agents.json")"
+mkdir -p "$BOX/internal/workspace/claude/projects/-workspace-repo"
+echo '{}' > "$BOX/internal/workspace/claude/projects/-workspace-repo/$SESSION.jsonl"
+check "an agent's dialog is found in the folder the image names" "$CLI agent start docs | grep -q 'docs: started, dialog continued'"
+printf '{"claudeAiOauth":{"accessToken":"%s"}}\n' "moved-login-value-4821" > "$BOX/internal/workspace/claude/.credentials.json"
+printf '{"cwd":"/workspace","tool_response":{"stdout":"it is moved-login-value-4821","stderr":""}}' > "$BOX/internal/tmp/hook-moved.json"
+MOVED="$(in_box sh -c 'minions data mask-output < /tmp/hook-moved.json' 2>&1)"
+check "the output hook masks the Claude login kept there" "echo '$MOVED' | grep -q REDACTED && ! echo '$MOVED' | grep -q moved-login-value"
+rm "$BOX/internal/workspace/claude/.credentials.json"
 
 # The project's own settings: .minions/box.json (limits, a port on this machine's loopback, one more path for the clone).
 PORT="$(node -e 'const s = require("net").createServer().listen(0, "127.0.0.1", () => { console.log(s.address().port); s.close(); })')"
