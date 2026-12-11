@@ -55,9 +55,15 @@ check "box status says running" "$CLI box status | grep -q ': running on minions
 check "a second box up changes nothing" "$CLI box up | grep -q 'already running'"
 check "the project is cloned into the box" "in_box git -C /workspace/repo log --oneline | grep -q 'first commit'"
 
-for tool in "claude --version" "tmux -V" "git --version" "backlog --version" "minions --version"; do
+for tool in "claude --version" "tmux -V" "git --version" "backlog --version" "minions --version" "playwright-mcp --version"; do
   check "inside: $tool" "in_box $tool"
 done
+# Every box comes with two browsers for its agents and says so to them; the owner's Chrome is checked with a node (check-node.sh).
+cp "$ROOT/scripts/mcp-call.mjs" "$BOX/internal/tmp/mcp-call.mjs"
+check "the box has a browser of its own and the owner's Chrome as MCP servers" "[ \"\$(in_box node -p 'Object.keys(require(\"/etc/minions/mcp.json\").mcpServers).join()')\" = 'browser,host-browser' ]"
+check "its own browser opens a page" "in_box node /tmp/mcp-call.mjs browser 'data:text/html,<title>check</title>hello' | grep -q '^browser: opened'"
+check "every agent is told about both, in instructions it cannot change" "in_box grep -q 'host-browser' /etc/claude-code/CLAUDE.md && ! in_box sh -c 'echo x >> /etc/claude-code/CLAUDE.md'"
+rm -f "$BOX/internal/tmp/mcp-call.mjs"
 check "the user is agent with home /home/agent" "[ \"\$(in_box sh -c 'whoami; echo \$HOME' | tr '\n' ' ')\" = 'agent /home/agent ' ]"
 
 inspect() { docker inspect -f "$1" "$NAME"; }

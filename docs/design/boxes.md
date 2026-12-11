@@ -45,6 +45,11 @@ the node, the external agent and Docker.
 - The project's image is `.minions/Dockerfile` in the main repository (`FROM` the minions box image), built by the
   node. It may move Claude Code's folder (`ENV CLAUDE_CONFIG_DIR=...`): minions asks the box where an agent's
   dialog and the login are, and the hook that masks a tool's output reads the login from that folder.
+- Every box has two browsers for its agents, as MCP servers of the box image (`/etc/minions/mcp.json`): `browser`,
+  a headless Chromium inside the box with an empty profile each time, and `host-browser`, the owner's own Chrome
+  (see "Host browser"). A project whose image copies its own `mcp.json` there replaces both. The image also tells
+  every agent, in instructions it cannot change (`/etc/claude-code/CLAUDE.md`), what the two are for, that the
+  second works only while the owner allows it, and that saving and pushing are done for it.
 - A project that needs more than the default container says so in `.minions/box.json`, next to the Dockerfile:
   `memory` and `shm` (sizes like `8g`), `cpus`, `ports` (numbers from 1024; each is published on this machine's
   loopback only, under the same number) and `repo` (one more path at which the project's clone is mounted, for
@@ -122,7 +127,8 @@ the box and is not part of the data repository, so every machine decides for its
 
 - In the box, `playwright-mcp --extension --executable-path /usr/local/bin/minions-host-browser` starts a relay on
   a port of the box and asks its "browser" to open the extension's connect page. That stand-in writes the page's
-  address to a request file in the box's `/tmp`.
+  address to a request file in the box's `/tmp`. Every box has this server, as `host-browser`, with a placeholder
+  in the place of the extension's token.
 - The node reads the request (a regular file, opened without following a link, its first 8 KiB), and opens the
   page in the Chrome profile that has the extension, when the address is exactly the connect page of that
   extension with a relay on loopback. Any other address is ignored, and so is a second request of the same box
@@ -131,9 +137,9 @@ the box and is not part of the data repository, so every machine decides for its
   to the relay inside the box through `docker exec`, and puts this port into the page's address.
 - **The extension's token stays on the host.** With it the extension connects without asking; without it, the
   owner confirms each connection in Chrome. The owner saves it once per machine (`minions box browser token`), in
-  a file only they can read, and the node puts it into the page's address. A box's server may be given a
-  placeholder in its place (`PLAYWRIGHT_MCP_EXTENSION_TOKEN=host`), which the node never passes on; so a box has
-  nothing to keep. The token is also among the values a data sync masks. A box that does
+  a file only they can read, and the node puts it into the page's address. The box's server gets a placeholder in
+  its place (`PLAYWRIGHT_MCP_EXTENSION_TOKEN=host`), which the node never passes on; so a box has nothing to
+  keep, and a project needs no setup of its own. The token is also among the values a data sync masks. A box that does
   hold a token (a project with its own server and `.env`) keeps working on a machine that has saved none.
 - **The box is told what became of its request**, in `/tmp/minions-host-browser.status`: not allowed by the owner
   and how they allow it, no Chrome profile with the extension, opened with the token, or opened and waiting for
@@ -317,6 +323,17 @@ GitHub and Claude Code, and prints PASS or FAIL per criterion) and negative chec
   later). *Result:* with two throwaway images, a build started during another one got the old image under the
   moved tag and the right one with the named context; `scripts/check-box.sh` (61 of 61) now compares the layers
   of the project's image with those of the box image.
+
+- **2.13 Done: browsers in every box.** Found 2026-12-11: a project made from a template had no browser at all.
+  The way to the owner's Chrome existed on the host, but the box image had neither a server for it nor a word
+  about it, and the extension's token had to be put into each project by hand. Agents left with that build
+  a way of their own, such as a second Chrome with a debugging port opened to the Docker network and a script to
+  start on the host. Now the box image has both servers and says so to every agent, and the token is kept on the host
+  (see "Host browser"). *Result:* `scripts/check-box.sh` (65 of 65): a new box lists `browser` and
+  `host-browser`, its own browser opens a page, and the instructions are there and cannot be written to. One
+  real run on the owner's machine: a new project with no setup of its own opened a page in the owner's Chrome
+  in six seconds, with the token saved on the host and found nowhere in the box. The box image grew from 0.75
+  to 1.8 GB.
 
 ### Stage 3. Project tools
 

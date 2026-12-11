@@ -1,3 +1,13 @@
 {
-  "mcpServers": {}
+  "mcpServers": {
+    "browser": {
+      "command": "playwright-mcp",
+      "args": ["--headless", "--isolated", "--browser", "chromium", "--no-sandbox"]
+    },
+    "host-browser": {
+      "command": "playwright-mcp",
+      "args": ["--extension", "--executable-path", "/usr/local/bin/minions-host-browser"],
+      "env": { "PLAYWRIGHT_MCP_EXTENSION_TOKEN": "host" }
+    }
+  }
 }

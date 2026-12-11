@@ -28,7 +28,7 @@ the repository).
 
 | Do this | Expect | Implementer's run |
 |---|---|---|
-| Add a line to `.minions/Dockerfile`, then `minions box rebuild`; `minions box status`. | The container runs on `minions-box-<id>:<tag>` and has what the line installs; files in the box are still there. | `check-box.sh`: 61 of 61. |
+| Add a line to `.minions/Dockerfile`, then `minions box rebuild`; `minions box status`. | The container runs on `minions-box-<id>:<tag>` and has what the line installs; files in the box are still there. | `check-box.sh`: 65 of 65. |
 | Put `{ "repo": "/app", "ports": [8080], "memory": "8g" }` into `.minions/box.json`, then `minions box up`; `minions agent new`; `docker inspect minions-box-<id>`. | A new container: the project is at `/app` as well as at `/workspace/repo`, the new agent starts in `/app`, the limit is 8 GB, and port 8080 of the container answers on `127.0.0.1:8080` of this machine only. `{ "repo": "/etc" }` is refused. | `check-box.sh`. |
 | `minions agent external` twice (or click `external` twice in the UI). | One session; the second time it is found running. It runs in the project folder on the host. | `check-box.sh`; in the UI on a real project. |
 | `minions agent new` three times, `minions agent list`. | `agent-1`, `agent-2`, `agent-3`, each a Claude Code session in `/workspace/repo` inside the container. | `check-box.sh`, `check-node.sh`. |

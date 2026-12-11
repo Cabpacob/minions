@@ -16,9 +16,23 @@ RUN npm install -g --no-fund --no-audit \
  && rm -rf /root/.npm /tmp/* \
  && mkdir -p /home/agent /workspace
 
+# Two browsers for the agents of every box, as MCP servers (mcp.json): a headless Chromium inside the box, with
+# the libraries and fonts it needs, and the owner's Chrome on the host through the Playwright extension, which
+# needs only the server. Installed before minions itself, so that a new minions does not download them again.
+ARG PLAYWRIGHT_MCP_VERSION=0.0.86
+ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
+RUN npm install -g --no-fund --no-audit "@playwright/mcp@${PLAYWRIGHT_MCP_VERSION}" \
+ && apt-get update \
+ && node /usr/local/lib/node_modules/@playwright/mcp/node_modules/playwright/cli.js install --with-deps chromium \
+ && chmod -R a+rX /ms-playwright \
+ && npm cache clean --force \
+ && rm -rf /var/lib/apt/lists/* /var/cache/apt/archives/* /root/.npm /tmp/*
+
 COPY docker/box/tmux.conf /etc/tmux.conf
 # The MCP servers every agent of the box starts with; a project's image replaces this file.
 COPY docker/box/mcp.json /etc/minions/mcp.json
+# What every agent of the box is told at its start, next to the settings below: neither can be changed from inside.
+COPY docker/box/agent-instructions.md /etc/claude-code/CLAUDE.md
 # `playwright-mcp --extension --executable-path` for the owner's Chrome on the host.
 COPY --chmod=0755 docker/box/host-browser /usr/local/bin/minions-host-browser
 # Claude Code settings no agent can override: no git push, secrets masked in tool output, a sync request after each turn.

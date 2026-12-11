@@ -1,4 +1,4 @@
-# Build context is the package root; only package.json, dist/, templates/ and the tmux settings are needed.
+# Build context is the package root; only package.json, dist/, templates/ and the files of docker/box are needed.
 *
 !package.json
 !dist/
@@ -10,6 +10,7 @@
 !docker/box/tmux.conf
 !docker/box/managed-settings.json
 !docker/box/mcp.json
+!docker/box/agent-instructions.md
 !docker/box/host-browser
 !docker/box/git-hooks/
 !docker/box/git-hooks/**
