@@ -70,7 +70,8 @@ export function knownForms(values: Iterable<string>): string[] {
   return [...forms].sort((a, b) => b.length - a.length);
 }
 
-export function maskBuffer(buf: Buffer, forms: readonly string[]): { data: Buffer; masked: number } {
+/** Masks the known values and, unless `shapes` is false, what looks like a token or a password. */
+export function maskBuffer(buf: Buffer, forms: readonly string[], shapes = true): { data: Buffer; masked: number } {
   let s = buf.toString('latin1');
   let masked = 0;
   for (const f of forms) {
@@ -79,7 +80,7 @@ export function maskBuffer(buf: Buffer, forms: readonly string[]): { data: Buffe
     masked += parts.length - 1;
     s = parts.join(maskOf(f.length));
   }
-  for (const [, pattern, triggers] of PATTERNS) {
+  for (const [, pattern, triggers] of shapes ? PATTERNS : []) {
     if (!triggers.some((t) => s.includes(t))) continue;
     const spans: [number, number][] = [];
     for (const m of s.matchAll(pattern)) {

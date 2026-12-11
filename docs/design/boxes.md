@@ -84,6 +84,13 @@ the node, the external agent and Docker.
 - **Secrets never reach a git object.** Their values are read from the secret files and the project's host secrets.
   Every file is masked byte for byte, keeping its length: the known values and their encoded forms first, then
   token and password patterns. Equal length keeps JSONL, JSON and SQLite files valid.
+- **A pattern is a guess.** It also hides what is no secret: a public token in the address of an API, the
+  passcode in a meeting link, a test password in an exercise. The files of the box are never changed, so
+  nothing is lost while the box lives; a restore brings the masked copy. For working files where that would be a
+  loss, the owner lists globs in `box/data-exact`: such a file is saved as it is but for the known values, which
+  are masked everywhere. The file is outside `box/internal`, so no agent in the box can write it. Most files a
+  pattern changes are dialogs and saved pages, where that costs nothing; a configuration file read by a program
+  is where it does (found 2026-12-11).
 - Live SQLite databases (with a `-wal` file) are copied with `VACUUM INTO`.
 - A file over 95 MB stops the sync and is named (GitHub refuses 100 MB); exclude or remove it.
 - The node pushes only after the GitHub API says the data repository is private. An error, `public` or
@@ -254,6 +261,10 @@ GitHub and Claude Code, and prints PASS or FAIL per criterion) and negative chec
   with `.gitattributes`, CRLF, binary, executable and symlink entries).
 - **1.5 Automatic runs.** Every 30 minutes; at the end of an agent session and before the box stops (wired in stage
   2). *Check:* a fake clock in tests; live, a commit reaches GitHub within a minute of stopping the box.
+- **1.6 Done: files saved as they are, `box/data-exact`** (see "Data repository"). *Check:*
+  `test/boxes/snapshot.test.ts` (a listed file keeps a look-alike and loses the known value; a secret file stays
+  a template; a change of the list reads every file again), and live in `scripts/check-data.sh`: on GitHub the
+  listed file has the look-alike and the same line in a file that is not listed is masked.
 
 ### Stage 2. Box
 

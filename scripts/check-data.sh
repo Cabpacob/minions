@@ -60,6 +60,12 @@ echo '[core]' > "$BOX/internal/workspace/app/.git/config"
 echo 'x' > "$BOX/internal/workspace/app/node_modules/x/index.js"
 echo '{}' > "$BOX/external/claude/history.jsonl"
 
+# A working file in which a look-alike must survive (data-exact), and a note with the same line that is not listed.
+LOOKALIKE="token=$(printf '%s' 4f3c2b1a 0d9e8f7a 6b5c4d3e 2f1a0b9c 8d7e)"
+printf 'api: https://careers.example.com/positions?%s\nkey: %s\n' "$LOOKALIKE" "$TOKEN" > "$BOX/internal/workspace/app/boards.yml"
+cp "$BOX/internal/workspace/app/boards.yml" "$BOX/internal/workspace/app/notes.md"
+printf '# saved as they are but for the known secret values\ninternal/workspace/app/boards.yml\n' > "$BOX/data-exact"
+
 check "sync pushes a snapshot" "$CLI data sync"
 check "status says it is pushed" "$CLI data status --json | grep -q '\"pushed\":true'"
 
@@ -71,6 +77,7 @@ check "the token is nowhere in the clone" "! grep -rqF -- $TOKEN $CLONE"
 check "the token is nowhere in its history" "! git -C $CLONE log -p --all | grep -qF -- $TOKEN"
 check "the masked transcript kept its length" "[ \$(wc -c < $CLONE/internal/home/.claude/projects/-workspace/session.jsonl) = \$(wc -c < $BOX/internal/home/.claude/projects/-workspace/session.jsonl) ]"
 check "secret files keep their keys and no value" "grep -qx 'API_TOKEN=\[REDACTED\]' $CLONE/internal/workspace/app/.env && grep -q '\"accessToken\": \"\[REDACTED\]\"' $CLONE/internal/home/.claude/.credentials.json"
+check "a file of data-exact keeps what only looks like a secret, and the same line elsewhere is masked" "grep -qF -- '$LOOKALIKE' $CLONE/internal/workspace/app/boards.yml && ! grep -qF -- '$LOOKALIKE' $CLONE/internal/workspace/app/notes.md && grep -q 'REDACTED' $CLONE/internal/workspace/app/boards.yml"
 check "nested .git and node_modules stay out" "[ ! -e $CLONE/internal/workspace/app/.git ] && [ ! -e $CLONE/internal/workspace/app/node_modules ]"
 check "status names what was left out" "$CLI data status | grep -q 'node_modules'"
 

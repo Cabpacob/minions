@@ -117,6 +117,27 @@ describe('snapshot', () => {
     expect(paths()).not.toContain('internal/workspace/downloads/a.iso');
   });
 
+  it('saves a file of data-exact as it is but for the known values, and reads it again when the list changes', async () => {
+    const lookalike = tok('token=', '4f3c2b1a0d9e8f7a6b5c4d3e2f1a0b9c8d7e');
+    const text = `boards:\n  - api: https://careers.example.com/api/positions?${lookalike}\n  - key: ${TOKEN}\n`;
+    put('internal/workspace/app/portals.yml', text);
+    put('internal/workspace/app/notes/meeting.md', text);
+    const first = await snapshot({ boxDir: box, gitDir });
+    expect(first.exact).toBe(0);
+    expect(show('internal/workspace/app/portals.yml')).not.toContain(lookalike);
+    writeFileSync(join(box, 'data-exact'), '# working files\ninternal/workspace/app/portals.yml\ninternal/workspace/app/.env\n');
+    const second = await snapshot({ boxDir: box, gitDir });
+    expect(second).toMatchObject({ changed: true, exact: 1 });
+    // The list changed, so every file was read again; the known value is masked wherever it is.
+    expect(second.read).toBe(second.files);
+    expect(show('internal/workspace/app/portals.yml')).toContain(lookalike);
+    expect(show('internal/workspace/app/portals.yml')).not.toContain(TOKEN);
+    expect(show('internal/workspace/app/notes/meeting.md')).not.toContain(lookalike);
+    // A secret file stays a template, whatever the list says.
+    expect(show('internal/workspace/app/.env')).not.toContain(TOKEN);
+    expect((await snapshot({ boxDir: box, gitDir })).changed).toBe(false);
+  });
+
   it('stops on a file over 95 MB and names it, writing nothing', async () => {
     put('internal/workspace/big.bin', '');
     truncateSync(join(box, 'internal/workspace/big.bin'), 96 * 1024 * 1024);

@@ -18,6 +18,9 @@ import { harvest, secretKind, template } from './secret-files.js';
 
 export const MAX_FILE_BYTES = 95 * 1024 * 1024;
 export const EXCLUDE_FILE = 'data-exclude';
+// Globs of files that are saved as they are but for the known secret values: nothing in them is taken for a secret
+// by its looks. The owner's list, for working files in which a look-alike that is masked would be a loss.
+export const EXACT_FILE = 'data-exact';
 export const DEFAULT_EXCLUDES = ['**/node_modules/**', '**/.venv/**', '**/__pycache__/**', '**/.gradle/**',
   'internal/home/.cache/**', 'internal/home/.npm/**', '**/.local/share/minions/projects/*/host/state/cache/**',
   // What Claude Code downloads again by itself: its catalogs, and the skills of the owner's account.
@@ -36,6 +39,8 @@ export type LeftOut = Record<string, { count: number; paths: string[] }>;
 export interface SnapshotResult {
   commit: string | null; changed: boolean;
   files: number; read: number; masked: number; excluded: number; secretFiles: number; unreadable: number;
+  /** Of the files read this time, those saved as they are but for the known values (data-exact). */
+  exact: number;
   leftOut: LeftOut;
 }
 const LEFT_OUT_PATHS = 20;
@@ -47,11 +52,14 @@ export async function ensureDataRepo(gitDir: string, runner: Runner = run): Prom
   await runner('git', ['init', '--bare', '--quiet', '--initial-branch=main', gitDir]);
 }
 
-export async function readExcludes(boxDir: string): Promise<string[]> {
+async function globsOf(file: string): Promise<string[]> {
   let text = '';
-  try { text = await readFile(join(boxDir, EXCLUDE_FILE), 'utf8'); } catch { /* none */ }
-  const own = text.split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('#'));
-  return [...DEFAULT_EXCLUDES, ...own];
+  try { text = await readFile(file, 'utf8'); } catch { /* none */ }
+  return text.split('\n').map((l) => l.trim()).filter((l) => l && !l.startsWith('#'));
+}
+
+export async function readExcludes(boxDir: string): Promise<string[]> {
+  return [...DEFAULT_EXCLUDES, ...await globsOf(join(boxDir, EXCLUDE_FILE))];
 }
 
 async function walk(boxDir: string, excludes: string[]) {
@@ -166,7 +174,9 @@ export async function snapshot(o: { boxDir: string; gitDir: string; known?: read
       `Remove them, or add a glob for each to ${join(o.boxDir, EXCLUDE_FILE)} (one per line).`, { files: tree.oversized });
   }
   const forms = knownForms(await knownValues(tree.secrets, boxReal, o.known ?? []));
-  const fingerprint = createHash('sha256').update(JSON.stringify([forms, PATTERNS.map(([n, r]) => [n, r.source, r.flags]), String(template)])).digest('hex');
+  const exact = await globsOf(join(boxReal, EXACT_FILE));
+  const isExact = (path: string) => exact.some((g) => globToRegExp(g).test(path));
+  const fingerprint = createHash('sha256').update(JSON.stringify([forms, PATTERNS.map(([n, r]) => [n, r.source, r.flags]), String(template), exact])).digest('hex');
   await ensureDataRepo(o.gitDir);
   const cachePath = join(o.gitDir, CACHE);
   const cached = await readJsonIfExists<Cache>(cachePath).catch(() => undefined);
@@ -187,7 +197,7 @@ export async function snapshot(o: { boxDir: string; gitDir: string; known?: read
     const marks = new Map<number, Entry>();
     const files: Record<string, CacheRow> = {};
     const fresh = (e: Entry) => e.kind !== 'sqlite' && e.mtimeMs < started - RACY_MS && e.ctimeMs < started - RACY_MS;
-    let read = 0, masked = 0, unreadable = tree.unreadable;
+    let read = 0, masked = 0, kept = 0, unreadable = tree.unreadable;
     try {
       for (const e of tree.entries) {
         const hit = e.kind === 'sqlite' ? undefined : cache[e.path];
@@ -208,9 +218,12 @@ export async function snapshot(o: { boxDir: string; gitDir: string; known?: read
           if (hit) lines.push(`M ${e.mode} ${hit[4]} ${fiPath(e.path)}`);
           continue;
         }
-        const m = maskBuffer(raw, forms);
+        // A secret file's template is never among the exact ones: its values are gone before this.
+        const asIs = (e.kind === 'file' || e.kind === 'sqlite') && isExact(e.path);
+        const m = maskBuffer(raw, forms, !asIs);
         read++;
         if (m.masked) masked++;
+        if (asIs) kept++;
         const mark = marks.size + 1;
         marks.set(mark, e);
         await write(`blob\nmark :${mark}\ndata ${m.data.length}\n`);
@@ -244,7 +257,7 @@ export async function snapshot(o: { boxDir: string; gitDir: string; known?: read
     }
     await atomicWrite(cachePath, JSON.stringify({ fingerprint, files }), { mode: 0o600 });
     return {
-      commit: same ? parent : pending, changed: !same, files: lines.length, read, masked,
+      commit: same ? parent : pending, changed: !same, files: lines.length, read, masked, exact: kept,
       excluded: tree.excluded, secretFiles: tree.secrets.length, unreadable, leftOut: tree.leftOut,
     };
   } finally {
