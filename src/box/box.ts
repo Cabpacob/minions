@@ -66,13 +66,13 @@ export async function ensureImage(projectId: string, repoPath: string, o: BoxDep
   if (o.rebuild || !(await hasImage(base, runner))) {
     await runner('docker', ['build', '--quiet', ...fresh, '--file', join(root, 'docker', 'box', 'Dockerfile'), '--tag', base, root], { timeoutMs: BUILD_TIMEOUT_MS });
   }
-  // A project Dockerfile says `FROM minions-box`.
-  await runner('docker', ['tag', base, `${BASE}:latest`]);
   const file = join(repoPath, '.minions', 'Dockerfile');
   if (!existsSync(file)) return base;
   const tag = `${BASE}-${shortId(projectId)}:${sha256(base + (await readFile(file, 'utf8'))).slice(0, 12)}`;
   if (o.rebuild || !(await hasImage(tag, runner))) {
-    await runner('docker', ['build', '--quiet', ...fresh, '--file', file, '--tag', tag, join(repoPath, '.minions')], { timeoutMs: BUILD_TIMEOUT_MS });
+    // A project Dockerfile says `FROM minions-box`, and the build is told which image that is. A tag that moves
+    // would not do: a build that starts while another one runs gets the image the tag named when that one started.
+    await runner('docker', ['build', '--quiet', ...fresh, '--build-context', `${BASE}=docker-image://${base}`, '--file', file, '--tag', tag, join(repoPath, '.minions')], { timeoutMs: BUILD_TIMEOUT_MS });
   }
   return tag;
 }

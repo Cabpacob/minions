@@ -91,10 +91,13 @@ check "agent external --stop ends it" "$CLI agent external --stop | grep -q 'ext
 check "nothing was written outside the mounts (docker diff is empty)" "[ -z \"\$(docker diff $NAME | grep -vxE 'C /usr|C /usr/sbin|A /usr/sbin/docker-init')\" ]"
 
 # The project's own image: .minions/Dockerfile on top of the box image.
+BOX_IMAGE="$(inspect '{{.Config.Image}}')"
+layers() { docker image inspect -f '{{join .RootFS.Layers " "}}' "$1"; }
 mkdir -p "$REPO/.minions"
 printf 'FROM minions-box\nRUN echo project > /opt/project-marker\nENV CLAUDE_CONFIG_DIR=/workspace/claude\n' > "$REPO/.minions/Dockerfile"
 check "box up builds the project Dockerfile and replaces the container" "$CLI box up | grep -q ': started on minions-box-${ID:0:8}:'"
 check "the project's layer is in the container" "[ \"\$(in_box cat /opt/project-marker)\" = project ]"
+check "the project's image stands on this build's box image" "[ \"\$(inspect '{{.Config.Image}}')\" != \"$BOX_IMAGE\" ] && case \"\$(layers \"\$(inspect '{{.Config.Image}}')\")\" in \"\$(layers $BOX_IMAGE) \"*) true ;; *) false ;; esac"
 check "files in the box survived the new container" "[ \"\$(in_box cat /home/agent/a /workspace/b)\" = \"\$(printf 'a\nb')\" ]"
 check "the agents are listed as stopped after the new container" "[ \"\$($CLI agent list | grep -v ^external | grep -c stopped)\" = 2 ]"
 check "agent start brings agent-1 back" "$CLI agent start agent-1 | grep -q 'agent-1: started' && in_box tmux -L agents has-session -t =agent-1"

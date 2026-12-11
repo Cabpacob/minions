@@ -297,6 +297,17 @@ GitHub and Claude Code, and prints PASS or FAIL per criterion) and negative chec
   continuing its own, and the login would not be masked in a tool's output. *Result (2026-12-11):* live in
   `scripts/check-box.sh` (60 of 60), in an image with the folder moved: `agent start` continues the dialog kept
   there, and the hook masks a login value kept there.
+- **2.12 Done: a project's image is built on this build's box image, named exactly.** Until then `box up` moved
+  the tag `minions-box:latest` to its box image and built the project's `FROM minions-box` right after. Found
+  2026-12-11: two runs of `scripts/check-box.sh` got a project image on an older box image, with the older
+  minions inside, although the tag had just been moved; another build from that tag was running at the time.
+  Docker (29.9, buildx 0.33) gives a build that starts while another one runs the image the tag named when that
+  one started. So one project's long build, or a second minions on the machine, could put another project on a
+  box image that is not its own, without a word. *Fix:* the build gets `--build-context
+  minions-box=docker-image://minions-box:<tag>`, and the moving tag is gone (this needs BuildKit, Docker 23 or
+  later). *Result:* with two throwaway images, a build started during another one got the old image under the
+  moved tag and the right one with the named context; `scripts/check-box.sh` (61 of 61) now compares the layers
+  of the project's image with those of the box image.
 
 ### Stage 3. Project tools
 

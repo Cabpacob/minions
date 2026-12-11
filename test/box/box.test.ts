@@ -95,6 +95,9 @@ describe('boxUp', () => {
     expect(second.image).not.toBe(first.image);
     expect(second.image.startsWith('minions-box-3f2b8c1e:')).toBe(true);
     expect(did('build')).toEqual([expect.arrayContaining(['--file', join(repo, '.minions', 'Dockerfile'), join(repo, '.minions')])]);
+    // `FROM minions-box` is this build's box image by name, not whatever a moving tag points at.
+    expect(did('build')[0]).toEqual(expect.arrayContaining(['--build-context', `minions-box=docker-image://${first.image}`]));
+    expect(did('tag')).toHaveLength(0);
     expect(did('rm')).toHaveLength(1);
     expect(did('run')).toHaveLength(1);
   });
