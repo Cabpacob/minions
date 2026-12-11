@@ -110,6 +110,34 @@ describe('the node', () => {
     expect((await fetch(`${base}/api/machines`, { headers: { cookie } })).status).toBe(200);
   });
 
+  it('starts a slow answer early and keeps it going, whatever its end', async () => {
+    await node.close();
+    node = await startNode({ port: 0, webDir: join(home, 'web'), beatMs: 20 });
+    base = `http://127.0.0.1:${node.port}`;
+    origin = { origin: base };
+    const headers = { ...origin, cookie: await signIn(), 'content-type': 'application/json' };
+    // The request's own text comes slowly, so the answer is late.
+    const slowly = (path: string, text: string) => new Promise<{ status: number; text: string }>((resolve, reject) => {
+      const req = request(`${base}${path}`, { method: 'POST', headers }, (res) => {
+        let got = '';
+        res.setEncoding('utf8').on('data', (d: string) => { got += d; }).on('end', () => resolve({ status: res.statusCode ?? 0, text: got }));
+      });
+      req.on('error', reject);
+      req.write(text.slice(0, 1));
+      setTimeout(() => req.end(text.slice(1)), 150);
+    });
+    const done = await slowly('/api/machines/lan', '{"on":false}');
+    expect(done.status).toBe(200);
+    expect(done.text).toMatch(/^ {2,}\{/);
+    expect(JSON.parse(done.text)).toMatchObject({ ok: true, data: { on: false } });
+    const refused = await slowly('/api/projects/new', '{"name":""}');
+    expect(refused.status).toBe(200);
+    expect(JSON.parse(refused.text)).toMatchObject({ ok: false, error: { code: 'PRECONDITION' } });
+    const atOnce = await fetch(`${base}/api/projects/new`, { method: 'POST', headers, body: '{"name":""}' });
+    expect(atOnce.status).toBe(412);
+    expect(await atOnce.text()).toMatch(/^\{/);
+  });
+
   it('knows a project only by an id of its own registry', async () => {
     const cookie = await signIn();
     for (const id of ['constructor', '__proto__', 'toString', '../x']) {

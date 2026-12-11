@@ -305,6 +305,9 @@ Done:
   request; `minions ui` prints a sign-in link that works once; every request needs the node's own Host, a change
   and a terminal also its own origin, and all but the static page the session cookie. The node syncs every
   project every 30 minutes and, at most every 5 minutes, after an agent's turn (the request file of step 2.9).
+  An answer that takes longer than two seconds starts with spaces, one every two seconds: Firefox drops a request
+  that stays silent for five seconds after a network change, and a container that starts is one (found
+  2026-12-11: creating a project in the UI ended with "NetworkError" although the project was made).
 - **4.2 Terminal bridge:** WebSocket, a pseudo-terminal (`@lydell/node-pty`, prebuilt), `tmux attach`; opening
   a terminal starts the agent when it is stopped; the browser sends Alt+Enter for Shift+Enter. The team's
   workers are shown through the log of their dispatcher, as a terminal that takes no input.

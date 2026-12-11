@@ -27,9 +27,11 @@ const sessionsPath = () => join(nodeDir(), 'sessions.json');
 const COOKIE = 'minions_session';
 const TYPES: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml' };
 const STATUS: Record<string, number> = { NOT_FOUND: 404, CONFLICT: 409, PRECONDITION: 412, POLICY_DENIED: 403, AUTH_REQUIRED: 401, INVALID_CONFIG: 400 };
+const JSON_HEAD = { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' };
+const BEAT_MS = 2000;
 
 export interface NodeHandle { port: number; server: Server; lan: Lan; close(): Promise<void> }
-export interface NodeOptions { port?: number; webDir?: string; attach?: typeof attachTerminal; lanDir?: string }
+export interface NodeOptions { port?: number; webDir?: string; attach?: typeof attachTerminal; lanDir?: string; beatMs?: number }
 
 /** A one-time sign-in code for the browser: a file only this user can write, read once by the node. */
 export async function newLoginCode(): Promise<string> {
@@ -145,7 +147,7 @@ export async function startNode(o: NodeOptions = {}): Promise<NodeHandle> {
   const hosts = () => new Set([`127.0.0.1:${port}`, `localhost:${port}`]);
   const origins = () => new Set([...hosts()].map((h) => `http://${h}`));
   const send = (res: ServerResponse, status: number, value: unknown) => {
-    res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+    if (!res.headersSent) res.writeHead(status, JSON_HEAD);
     res.end(JSON.stringify(value));
   };
   // A page of another site cannot reach the node: the Host must be ours (no DNS rebinding), a change must come from
@@ -187,11 +189,19 @@ export async function startNode(o: NodeOptions = {}): Promise<NodeHandle> {
       if (url.pathname.startsWith('/api/')) {
         if (!allowed(req, method !== 'GET')) return send(res, 401, { ok: false, error: { code: 'AUTH_REQUIRED', message: 'Not signed in.', hint: 'Run `minions ui` and open the link it prints.' } });
         const path = url.pathname.split('/').filter(Boolean).slice(1);
-        if (path[0] === 'machines' || path[0] === 'peers') return send(res, 200, { ok: true, data: await lan.api(method, path, req) });
-        const data = await api(method, path, req);
-        // The list also has the projects of other machines that were added here, and says when a machine waits to be paired.
-        if (method === 'GET' && path.length === 1 && path[0] === 'projects') Object.assign(data as object, { projects: [...(data as { projects: unknown[] }).projects, ...await lan.projects()], waiting: lan.waiting() });
-        return send(res, 200, { ok: true, data });
+        // An answer that takes long starts with spaces, one now and then: Firefox drops a request that stays silent
+        // for five seconds after a network change, and a container that starts is one. The status is then 200
+        // whatever follows; `ok` says how it went.
+        const beat = setInterval(() => { if (!res.headersSent) res.writeHead(200, JSON_HEAD); res.write(' '); }, o.beatMs ?? BEAT_MS);
+        try {
+          if (path[0] === 'machines' || path[0] === 'peers') return send(res, 200, { ok: true, data: await lan.api(method, path, req) });
+          const data = await api(method, path, req);
+          // The list also has the projects of other machines that were added here, and says when a machine waits to be paired.
+          if (method === 'GET' && path.length === 1 && path[0] === 'projects') Object.assign(data as object, { projects: [...(data as { projects: unknown[] }).projects, ...await lan.projects()], waiting: lan.waiting() });
+          return send(res, 200, { ok: true, data });
+        } finally {
+          clearInterval(beat);
+        }
       }
       const file = url.pathname === '/' ? 'index.html' : url.pathname.slice(1);
       if (!/^[A-Za-z0-9._-]+$/.test(file) || !TYPES[extname(file)]) return send(res, 404, { ok: false, error: { code: 'NOT_FOUND', message: 'No such page.' } });
