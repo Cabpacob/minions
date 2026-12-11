@@ -56,6 +56,9 @@ describe('externalSettings', () => {
     expect(s.permissions.allow).toEqual(commands.map((c) => `Bash(${c})`));
     expect(commands.every((c) => /^\/m\/bin\/minions (box|agent|data) /.test(c))).toBe(true);
     expect(commands.join(' ')).not.toMatch(/attach|restore|init|external/);
+    // It may look at the owner's Chrome switch, and only the owner turns it.
+    expect(commands).toContain('/m/bin/minions box browser');
+    expect(commands.join('\n')).not.toMatch(/browser (on|off|token|\*)/);
   });
 });
 
@@ -67,6 +70,7 @@ describe('externalStart', () => {
     expect(start[start.indexOf('-f') + 1]).toMatch(/docker\/box\/tmux\.conf$/);
     expect(start).toEqual(expect.arrayContaining(['-L', 'minions-ext-3f2b8c1e', '-s', 'external', '-c', '/work/app', 'claude', '--settings', join(dir, 'external-settings.json'), '--setting-sources', 'user']));
     expect(start.at(-1)).toContain(`${join(dir, 'bin', 'minions')} box up|down`);
+    expect(start.at(-1)).toMatch(/`browser`.*`host-browser`.*only when the owner allowed it/);
     expect(readFileSync(join(dir, 'bin', 'minions'), 'utf8')).toContain("'/pkg/dist/cli.js' \"$@\"");
     expect(statSync(join(dir, 'bin', 'minions')).mode & 0o111).not.toBe(0);
     expect(JSON.parse(readFileSync(join(dir, 'external-settings.json'), 'utf8')).sandbox.enabled).toBe(true);

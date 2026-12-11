@@ -41,7 +41,8 @@ the node, the external agent and Docker.
   `workspace`, `tmp`), so `box/internal/` is everything inside the container by construction.
 - The external agent runs on the owner's regular Claude login; a sync copies its memory and dialogs into
   `box/external`. It has no Docker socket and no SSH keys; it manages its box through a fixed set of `minions`
-  commands.
+  commands. It is told that every box has two browsers and that only the owner allows the second one: it can
+  read that switch (`minions box browser`) and cannot turn it.
 - The project's image is `.minions/Dockerfile` in the main repository (`FROM` the minions box image), built by the
   node. It may move Claude Code's folder (`ENV CLAUDE_CONFIG_DIR=...`): minions asks the box where an agent's
   dialog and the login are, and the hook that masks a tool's output reads the login from that folder.

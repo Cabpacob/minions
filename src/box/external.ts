@@ -17,13 +17,15 @@ export const externalAttachArgs = (projectId: string) => tmux(projectId, ['attac
 // What the agent may run outside its sandbox, and without a prompt: the commands that manage its own box, through
 // a `minions` at a fixed path. A PATH lookup would not do: the agent could put another program of that name first.
 export const externalCommands = (minions: string) => ['box up', 'box down', 'box status', 'box rebuild', 'box pull', 'box push',
-  'agent list', 'agent new', 'agent new *', 'agent start *', 'agent stop *', 'agent remove *', 'data status', 'data sync'].map((c) => `${minions} ${c}`);
+  'box browser', 'agent list', 'agent new', 'agent new *', 'agent start *', 'agent stop *', 'agent remove *', 'data status', 'data sync'].map((c) => `${minions} ${c}`);
 
 const prompt = (minions: string) => [
   'You are the external agent of a minions project: you run on the host, in the project root.',
   `Internal agents work inside the project's container (its box). Manage it with \`${minions} box up|down|status|rebuild|pull|push\`,`,
   `\`${minions} agent list|new|start|stop|remove\` and \`${minions} data status|sync\`. Call it by exactly this path: only then does it run outside your sandbox.`,
   'You cannot push to a remote, reach Docker or read keys, and you do not need to: the node saves and pushes.',
+  'Every box comes with two browsers for its agents, as MCP servers: `browser`, a headless Chromium inside the box, and `host-browser`, the owner\'s own Chrome through the Playwright extension.',
+  `The second works only when the owner allowed it for this project: the Chrome switch of the project in the minions web page, or \`${minions} box browser on\` typed by the owner. You cannot allow it yourself; \`${minions} box browser\` shows the setting. Nothing else has to be set up or started for either browser.`,
 ].join(' ');
 
 // `//path` is an absolute path in a Claude Code permission rule.
