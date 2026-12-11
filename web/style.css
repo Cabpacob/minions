@@ -50,7 +50,8 @@ button:disabled { color: var(--haze); cursor: default; }
 .box.stopped, .box.none, .box.down { border-style: dashed; border-color: var(--rivet); }
 .box > header { display: flex; flex-direction: column; gap: 0.3rem; padding: 0.35rem 0.5rem 0.4rem; border-bottom: 1px solid var(--rivet); color: var(--haze); font-size: 11.5px; }
 .box.running > header .state { color: var(--chalk); }
-.box > header .controls { display: flex; gap: 0.3rem; }
+.box > header .controls { display: flex; flex-wrap: wrap; gap: 0.3rem; }
+.box > header button.lit { border-color: var(--lamp); color: var(--lamp); }
 .box > header button { font-size: 11.5px; padding: 0.05rem 0.45rem; white-space: nowrap; }
 .box .inside { padding: 0.25rem 0; }
 .box .inside .hint { margin: 0; padding: 0.3rem 0.5rem; color: var(--haze); font-size: 11.5px; }
@@ -79,7 +80,7 @@ dialog::backdrop { background: rgba(8, 12, 17, 0.7); }
 dialog h2 { margin: 0 0 0.9rem; font-size: 15px; font-weight: 600; }
 dialog label { display: block; margin-bottom: 0.7rem; }
 dialog label span { display: block; margin-bottom: 0.2rem; color: var(--haze); }
-dialog input[type="text"], dialog select { width: 100%; background: var(--deck); border: 1px solid var(--rivet); padding: 0.35rem 0.5rem; }
+dialog input[type="text"], dialog input[type="password"], dialog select { width: 100%; background: var(--deck); border: 1px solid var(--rivet); padding: 0.35rem 0.5rem; }
 dialog .check { display: flex; gap: 0.5rem; align-items: baseline; }
 dialog .check span { margin: 0; color: var(--chalk); }
 dialog .files { margin: 0 0 0.7rem; padding: 0.5rem 0.7rem; border: 1px solid var(--fault); }

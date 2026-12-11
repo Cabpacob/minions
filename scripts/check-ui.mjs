@@ -48,6 +48,23 @@ await check('a stopped agent can be taken off the list, and its tab goes with it
   return (await desk.locator('#tabs .tab').count()) === 0 && (await listed()).includes('agent-1');
 });
 
+// The owner's Chrome: a switch per project of this machine, with the extension's token in its dialog.
+const chromeSwitch = (page, text) => page.locator('.project .controls button', { hasText: text });
+await check('a project has a switch for the owner\'s Chrome, off at first', async () => (await chromeSwitch(desk, 'Chrome: off').count()) === 1);
+await check('its dialog allows Chrome for the project and takes the extension\'s token without showing it', async () => {
+  await chromeSwitch(desk, 'Chrome: off').click();
+  const dialog = desk.locator('dialog');
+  await dialog.getByRole('button', { name: 'Allow your Chrome' }).click();
+  await dialog.locator('h3', { hasText: /^Allowed for this project$/ }).waitFor({ timeout: 10000 });
+  await dialog.locator('input[type=password]').fill('ui-check-token-123456');
+  await dialog.getByRole('button', { name: 'Save', exact: true }).click();
+  await dialog.getByText('Its token is saved on this machine').waitFor({ timeout: 10000 });
+  const shown = await dialog.innerText();
+  await dialog.getByRole('button', { name: 'Close' }).click();
+  await chromeSwitch(desk, 'Chrome: on').waitFor({ timeout: 10000 });
+  return !shown.includes('ui-check-token-123456');
+});
+
 // Two machines: the laptop asks, the desk takes the code.
 await laptop.goto(LAPTOP_URL);
 await laptop.waitForSelector('#machines');
@@ -76,6 +93,7 @@ await check('the right code pairs them, and the laptop can show the desk\'s proj
   await laptop.waitForSelector('.project');
   return (await names(laptop)).includes(PROJECT);
 });
+await check('the laptop shows no switch for the Chrome of the desk', async () => (await chromeSwitch(laptop, 'Chrome').count()) === 0);
 await check('the laptop opens a terminal of the desk\'s agent', async () => {
   await laptop.locator('.box .agent', { hasText: 'agent-1' }).first().click();
   await laptop.waitForFunction(() => (document.querySelector('.terminal-pane.active .xterm-rows')?.textContent ?? '').trim().length > 20, null, { timeout: 30000 });

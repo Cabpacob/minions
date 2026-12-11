@@ -122,8 +122,10 @@ the node, the external agent and Docker.
 
 Some work needs the owner's real Chrome: a search engine that refuses a headless browser, a site the owner is
 signed in to. An agent in a box reaches it through the Playwright extension ("Playwright MCP Bridge"), and only
-when the owner turned this on for the project on the host (`minions box browser on`; the setting is kept outside
-the box and is not part of the data repository, so every machine decides for itself).
+when the owner turned this on for the project on the host (the Chrome switch of the project in the web UI, or
+`minions box browser on`; the setting is kept outside the box and is not part of the data repository, so every
+machine decides for itself). The switch and the token below are asked of the node of that machine directly: they
+are not among what a paired machine may ask.
 
 - In the box, `playwright-mcp --extension --executable-path /usr/local/bin/minions-host-browser` starts a relay on
   a port of the box and asks its "browser" to open the extension's connect page. That stand-in writes the page's
@@ -136,8 +138,8 @@ the box and is not part of the data repository, so every machine decides for its
 - The box keeps its own network. The node listens on a free port of 127.0.0.1 for one minute, carries connections
   to the relay inside the box through `docker exec`, and puts this port into the page's address.
 - **The extension's token stays on the host.** With it the extension connects without asking; without it, the
-  owner confirms each connection in Chrome. The owner saves it once per machine (`minions box browser token`), in
-  a file only they can read, and the node puts it into the page's address. The box's server gets a placeholder in
+  owner confirms each connection in Chrome. The owner saves it once per machine (`minions box browser token`, or
+  the dialog of the Chrome switch), in a file only they can read, and the node puts it into the page's address. The box's server gets a placeholder in
   its place (`PLAYWRIGHT_MCP_EXTENSION_TOKEN=host`), which the node never passes on; so a box has nothing to
   keep, and a project needs no setup of its own. The token is also among the values a data sync masks. A box that does
   hold a token (a project with its own server and `.env`) keeps working on a machine that has saved none.
@@ -372,14 +374,21 @@ Done:
   workers are shown through the log of their dispatcher, as a terminal that takes no input.
 - **4.3 UI** (`web/`, plain TypeScript bundled with xterm.js): each project is drawn as its box, the external
   agent outside the border and the internal agents inside it; terminals in tabs; dialogs to create and to add a
-  project, with the approval of a public project's first files.
+  project, with the approval of a public project's first files; for a project of this machine a switch for the
+  owner's Chrome, whose dialog also says which Chrome profile has the extension and takes its token (see "Host
+  browser").
 
 *Check:* `test/node/` (sign-in codes, Host, origin, cookie, the terminal upgrade, the sync loop),
 `scripts/check-node.sh` live and `scripts/check-ui.sh` in headless Chromium (needs Playwright, which is no
 dependency of the repository). *Result (2026-12-10):* live, the node refused a browser without a session, a foreign
 Host and a foreign origin, signed in with a code once, started a box and an agent through the API and showed the
 agent's screen over WebSocket; in headless Chromium the UI listed the project, created an agent with one click,
-took Shift+Enter as a new line and opened the external agent's terminal.
+took Shift+Enter as a new line and opened the external agent's terminal. *Result (2026-12-11), the owner's
+Chrome:* `scripts/check-node.sh` (25 of 25) with a stand-in for Chrome: while the project is not allowed, an
+agent's call is answered in the status file and nothing is opened; once the owner allowed it and saved a token
+through the API, the node opened the connect page in the profile that has the extension, with the host's token in
+place of the box's placeholder and a port that reached the relay inside the box; the token was nowhere in the
+box. Eight of these nine fail on the build before.
 
 ### Stage 5. Other machines
 

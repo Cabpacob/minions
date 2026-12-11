@@ -50,12 +50,13 @@ the repository).
 
 | Do this | Expect | Implementer's run |
 |---|---|---|
-| `minions node install`, then `minions ui`. | The browser opens the UI, signed in; it stays signed in after a restart of the node. Without the link the API answers "not signed in"; a page of another site cannot use it. | `check-node.sh`: 16 of 16. `test/node/server.test.ts`. On the owner's machine the node runs as a service. |
+| `minions node install`, then `minions ui`. | The browser opens the UI, signed in; it stays signed in after a restart of the node. Without the link the API answers "not signed in"; a page of another site cannot use it. | `check-node.sh`: 25 of 25. `test/node/server.test.ts`. On the owner's machine the node runs as a service. |
 | Add project: a folder, or `owner/name`. | The project appears with its box. | `check-node.sh` (API); the dialog **by hand**. |
 | Add a project of another machine. | As in section 1. | `check-lan.sh`; `check-ui.sh`. |
 | Click `external` of a project. | It starts when it is not running, and its terminal opens. | In headless Chromium on a real project. |
-| Click "+ New agent". | A new agent in the box; its terminal opens. | `check-ui.sh`: 15 of 15; `check-node.sh` (API). |
+| Click "+ New agent". | A new agent in the box; its terminal opens. | `check-ui.sh`: 18 of 18; `check-node.sh` (API). |
 | Type in a terminal; Shift+Enter; paste; close the tab and open it again. | It is the agent's own terminal: what you type arrives, Shift+Enter is a new line, the agent keeps running without the tab. | In headless Chromium; `check-node.sh` (the terminal over WebSocket). |
+| In a new project: open an agent and ask it to open a page in its own browser, then in your Chrome. Click `Chrome: off` on the project, allow it, paste the extension's token once; ask again. | The first works at once. The second fails until you allow it, and the agent says that you have to allow it, not that something must be installed; after that the page opens in your Chrome, in the profile with the extension, without a question from Chrome. Another project stays `Chrome: off`. | `check-box.sh`, `check-node.sh` (with a stand-in for Chrome); `check-ui.sh` (the switch and its dialog in headless Chromium); one real run on the owner's machine, 2026-12-11. |
 
 ## 6. Tools that create a project
 

@@ -10,10 +10,14 @@ interface Project {
   peer?: string; machine?: string;
   /** The main repository is public: nothing reaches it until the owner publishes. */
   publish?: boolean;
+  /** The owner let the agents of this box use the Chrome of the machine the project is on. */
+  hostBrowser?: boolean;
 }
+/** The Playwright extension in this machine's Chrome: whether its token is saved here, and the profile that has it. */
+interface Chrome { token: boolean; profile: string | null }
 interface PublishFile { path: string; status: 'new' | 'changed' | 'deleted'; kept?: string; suspect?: boolean; binary?: boolean }
 interface PublishPlan { repository: string; branch: string; branches: string[]; base: string | null; source: string; files: PublishFile[] }
-interface Listing { projects: Project[]; templates: string[]; home: string; waiting?: number }
+interface Listing { projects: Project[]; templates: string[]; home: string; waiting?: number; chrome?: Chrome }
 interface Tab { key: string; projectId: string; peer: string | undefined; agent: string; title: string; pane: HTMLElement; term: Terminal; fit: FitAddon; ws: WebSocket | null }
 interface Machines {
   name: string; lan: { on: boolean; port: number }; waiting: { fingerprint: string; name: string }[];
@@ -95,6 +99,8 @@ function projectBlock(p: Project): HTMLElement {
     el('button', { disabled: working, title: 'Build the image again and start a fresh container', onclick: () => act(id, () => call('POST', `${at(p)}/box/rebuild`)) }, 'Rebuild'),
     el('button', { disabled: working || !p.data, title: 'Save the box to the data repository now', onclick: () => act(id, () => call('POST', `${at(p)}/sync`)) }, 'Save now'));
   if (p.publish) controls.append(el('button', { disabled: working, title: 'Review what the box has that the public repository does not, and publish what you choose', onclick: () => { void publishDialog(p); } }, 'Publish…'));
+  // Chrome is that of the machine the project is on, and is allowed there.
+  if (!p.peer) controls.append(el('button', { class: p.hostBrowser ? 'lit' : '', title: p.hostBrowser ? 'The agents of this box may use your Chrome' : 'The agents of this box cannot reach your Chrome', onclick: () => chromeDialog(p) }, p.hostBrowser ? 'Chrome: on' : 'Chrome: off'));
   const inside = el('div', { class: 'inside' });
   if (up) {
     for (const a of p.agents) {
@@ -290,6 +296,39 @@ async function publishDialog(p: Project, branch?: string): Promise<void> {
 }
 
 // This machine and the others: who may connect, typing a code, and which projects of another machine are shown here.
+function chromeDialog(p: Project): void {
+  const dialog = $<HTMLDialogElement>('dialog');
+  const body = el('div');
+  const error = el('p', { class: 'error' });
+  const line = (...children: (Node | string)[]) => el('div', { class: 'line' }, ...children);
+  let on = p.hostBrowser === true;
+  let chrome: Chrome = listing.chrome ?? { token: false, profile: null };
+  const run = async (fn: () => Promise<Chrome>) => {
+    error.textContent = '';
+    try { chrome = await fn(); } catch (e) { error.textContent = (e as Error).message; }
+    draw();
+    void refresh();
+  };
+  // One field for the whole dialog: what is typed in it stays when the rest is drawn again.
+  const token = el('input', { type: 'password', placeholder: 'the token from the extension\'s page', autocomplete: 'off' });
+  function draw(): void {
+    body.replaceChildren(
+      el('section', {}, el('h3', {}, on ? 'Allowed for this project' : 'Not allowed for this project'),
+        el('p', { class: 'quiet' }, 'Every box has a browser of its own inside. Your Chrome is the second one: it has your sign-ins, and an agent that uses it acts on websites as you. An agent reaches it only while you allow it here.'),
+        el('button', { class: on ? '' : 'go', onclick: () => run(async () => { const r = await call<Chrome>('POST', `chrome/${part(p.projectId)}`, { on: !on }); on = !on; return r; }) }, on ? 'Stop allowing' : 'Allow your Chrome')),
+      el('section', {}, el('h3', {}, 'The Playwright extension, for all projects on this machine'),
+        el('p', { class: 'quiet' }, chrome.profile ? `It is in the Chrome profile “${chrome.profile}”.` : 'No Chrome profile on this machine has it. Install “Playwright MCP Bridge” from the Chrome Web Store.'),
+        ...(chrome.token
+          ? [el('p', { class: 'quiet' }, 'Its token is saved on this machine: Chrome connects without asking you.'),
+            el('button', { onclick: () => run(() => call<Chrome>('POST', 'chrome', { token: null })) }, 'Forget the token')]
+          : [el('p', { class: 'quiet' }, 'Its token is not saved, so Chrome asks you at each connection. To connect without asking, paste the token the extension shows on its page (after PLAYWRIGHT_MCP_EXTENSION_TOKEN=). It stays on this machine.'),
+            line(token, el('button', { onclick: () => run(async () => { const r = await call<Chrome>('POST', 'chrome', { token: token.value }); token.value = ''; return r; }) }, 'Save'))])));
+  }
+  dialog.replaceChildren(el('h2', {}, `Your Chrome for ${p.name}`), body, error, el('div', { class: 'buttons' }, el('button', { onclick: () => dialog.close() }, 'Close')));
+  draw();
+  dialog.showModal();
+}
+
 async function machinesDialog(): Promise<void> {
   const dialog = $<HTMLDialogElement>('dialog');
   const body = el('div');

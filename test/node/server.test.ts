@@ -146,6 +146,30 @@ describe('the node', () => {
     expect(existsSync(join(home, 'projects', 'constructor'))).toBe(false);
   });
 
+  it('turns the owner\'s Chrome on for a project and keeps the extension\'s token, for a signed-in browser only', async () => {
+    const post = (path: string, body: unknown, cookie?: string) => fetch(`${base}/api/${path}`, { method: 'POST', headers: { ...origin, 'content-type': 'application/json', ...(cookie ? { cookie } : {}) }, body: JSON.stringify(body) });
+    const data = async (res: Promise<Response>) => ((await (await res).json()) as { data: { token: boolean; profile: string | null } }).data;
+    expect((await post(`chrome/${PROJECT}`, { on: true })).status).toBe(401);
+    const cookie = await signIn();
+    // The list says what this machine has for Chrome; the list of a machine with projects is checked live (check-node.sh).
+    expect(((await (await fetch(`${base}/api/projects`, { headers: { cookie } })).json()) as { data: { chrome: unknown } }).data.chrome).toMatchObject({ token: false });
+    await saveRegistry({ version: 1, projects: { [PROJECT]: { gitCommonDir: '/work/app/.git', repoPath: '/work/app', visibility: 'private' } } });
+    mkdirSync(join(home, 'projects', PROJECT), { recursive: true });
+    expect(await data(post(`chrome/${PROJECT}`, { on: true }, cookie))).toMatchObject({ token: false });
+    expect(existsSync(join(home, 'projects', PROJECT, 'host-browser'))).toBe(true);
+    const saved = await (await post('chrome', { token: 'PLAYWRIGHT_MCP_EXTENSION_TOKEN=abcDEF123456' }, cookie)).text();
+    expect(JSON.parse(saved).data).toMatchObject({ token: true });
+    expect(saved).not.toContain('abcDEF123456');
+    expect(readFileSync(join(home, 'host-browser-token'), 'utf8')).toBe('abcDEF123456\n');
+    expect((await post('chrome', { token: 'not a token' }, cookie)).status).toBe(412);
+    expect(await data(post('chrome', { token: null }, cookie))).toMatchObject({ token: false });
+    await post(`chrome/${PROJECT}`, { on: false }, cookie);
+    expect(existsSync(join(home, 'projects', PROJECT, 'host-browser'))).toBe(false);
+    // Only a project of this machine, and nothing below it.
+    expect((await post('chrome/11111111-2222-4333-8444-555555555555', { on: true }, cookie)).status).toBe(404);
+    expect((await post(`chrome/${PROJECT}/x`, { on: true }, cookie)).status).toBe(404);
+  });
+
   it('gives a sign-in code to one of two browsers that send it at the same moment', async () => {
     const code = await newLoginCode();
     const login = () => fetch(`${base}/api/login`, { method: 'POST', headers: { ...origin, 'content-type': 'application/json' }, body: JSON.stringify({ code }) });

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Live check of the node (docs/design/boxes.md, stage 4): the built CLI serves the web UI and its API for a
-# temporary project with a real box, and the script checks the sign-in, the guards against other sites, the API
-# and a terminal over WebSocket. Prints PASS or FAIL per criterion and exits non-zero on any FAIL.
+# temporary project with a real box, and the script checks the sign-in, the guards against other sites, the API,
+# a terminal over WebSocket and the way from a box to the owner's Chrome (up to a stand-in for Chrome itself).
+# Prints PASS or FAIL per criterion and exits non-zero on any FAIL.
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -41,7 +42,11 @@ node -e '
 ' "$MINIONS_HOME" "$ID" "$(cd "$REPO" && pwd -P)" "$ID2" "$(cd "$REPO2" && pwd -P)"
 cd "$REPO"
 
-$CLI node start --port "$PORT" > "$TMP/node.log" 2>&1 &
+# A stand-in for Chrome that only writes down what it is asked to open: the node of this check never opens a
+# page in the real one.
+mkdir -p "$TMP/fake"
+printf '#!/bin/sh\nprintf "%%s\\n" "$@" > "%s/fake/chrome-args"\n' "$TMP" > "$TMP/fake/google-chrome" && chmod +x "$TMP/fake/google-chrome"
+PATH="$TMP/fake:$PATH" $CLI node start --port "$PORT" > "$TMP/node.log" 2>&1 &
 NODE_PID=$!
 for _ in $(seq 1 50); do curl -s -o /dev/null "$BASE/" && break; sleep 0.2; done
 
@@ -82,6 +87,34 @@ check "a terminal is refused without the session" "! term '' \"$BASE\""
 check "a terminal is refused from another origin" "! term \"$COOKIE\" http://evil.example"
 check "a second project of the node gets a box of its own" "post projects/$ID2/box/up | grep -q '\"started\":true' && docker container inspect $NAME2 && docker container inspect $NAME"
 check "the list shows both projects" "[ \$(curl -s -H \"Cookie: $COOKIE\" $BASE/api/projects | grep -o '\"box\":\"running\"' | wc -l) = 2 ]"
+# The owner's Chrome for the agents of a box (docs/design/boxes.md, "Host browser"). An agent asks for it through
+# the box's own MCP server; what happens next depends on the owner alone.
+BOX="$MINIONS_HOME/projects/$ID/box"
+cp "$ROOT/scripts/mcp-call.mjs" "$BOX/internal/tmp/mcp-call.mjs"
+TOLD="$BOX/internal/tmp/minions-host-browser.status"
+list() { curl -s -H "Cookie: $COOKIE" "$BASE/api/projects"; }
+# The call itself waits for the extension for half a minute; the check does not.
+ask() { rm -f "$TMP/fake/chrome-args" "$TOLD"; (timeout 20 docker exec "$NAME" node /tmp/mcp-call.mjs host-browser about:blank >/dev/null 2>&1 &); for _ in $(seq 1 50); do [ -f "$TOLD" ] && break; sleep 0.2; done; }
+check "the list says the owner has not allowed Chrome for the project" "list | grep -q '\"hostBrowser\":false'"
+ask
+check "an agent that asks for the owner's Chrome meanwhile is told how the owner allows it" "grep -q ' off: .*minions box browser on' $TOLD && [ ! -e $TMP/fake/chrome-args ]"
+check "the owner allows it and saves the extension's token" "post chrome/$ID '{\"on\":true}' | grep -q '\"ok\":true' && post chrome '{\"token\":\"check-token-12345678\"}' | grep -q '\"token\":true' && list | grep -q '\"hostBrowser\":true' && [ \"\$(stat -c %a $MINIONS_HOME/host-browser-token)\" = 600 ]"
+sleep 3
+ask
+if ls "$HOME"/.config/google-chrome/*/Extensions/mmlmfjhmonkocbjadbfplnigmagldckm >/dev/null 2>&1; then
+  for _ in $(seq 1 50); do [ -f "$TMP/fake/chrome-args" ] && break; sleep 0.2; done
+  PAGE="$(tail -1 "$TMP/fake/chrome-args" 2>/dev/null)"
+  RELAY="$(node -e 'try { const u = new URL(process.argv[1]); console.log(u.searchParams.get("mcpRelayUrl")); } catch { console.log(""); }' "$PAGE")"
+  check "then the node opens the extension's connect page in the profile that has it" "grep -q '^--profile-directory=' $TMP/fake/chrome-args && echo '$PAGE' | grep -q '^chrome-extension://mmlmfjhmonkocbjadbfplnigmagldckm/connect.html?'"
+  check "with the token from the host in place of the box's placeholder" "node -e 'process.exit(new URL(process.argv[1]).searchParams.get(\"token\") === \"check-token-12345678\" ? 0 : 1)' '$PAGE'"
+  check "and a port of this machine that reaches the relay inside the box" "echo '$RELAY' | grep -Eq '^ws://(127\.0\.0\.1|localhost|\[::1\]):[0-9]+/extension/' && node -e 'const W = require(process.argv[1] + \"/node_modules/ws\"); const w = new W(process.argv[2]); w.on(\"open\", () => { w.terminate(); process.exit(0); }); w.on(\"error\", () => process.exit(1)); setTimeout(() => process.exit(2), 8000);' '$ROOT' '$RELAY'"
+  check "the agent is told that the page was opened" "grep -q ' opened: ' $TOLD"
+else
+  check "on a machine whose Chrome has no Playwright extension the agent is told that" "grep -q ' no extension: ' $TOLD && [ ! -e $TMP/fake/chrome-args ]"
+fi
+check "the token is nowhere in the box" "! grep -rqs 'check-token-12345678' $BOX"
+check "the owner takes the permission back" "post chrome/$ID '{\"on\":false}' | grep -q '\"ok\":true' && list | grep -q '\"hostBrowser\":false'"
+rm -f "$BOX/internal/tmp/mcp-call.mjs"
 check "the API stops the box" "post projects/$ID/box/down | grep -q '\"stopped\":true' && ! docker container inspect $NAME"
 
 exit $FAILED

@@ -7,6 +7,7 @@ import { extname, join } from 'node:path';
 import { agentList, agentNew, agentRemove, agentStart, agentStop } from '../box/agents.js';
 import { boxDown, boxUp } from '../box/box.js';
 import { externalRunning, externalStart, externalStop } from '../box/external.js';
+import { chromeProfile, hostBrowserEnabled, hostBrowserToken, setHostBrowser, setHostBrowserToken } from '../box/host-browser.js';
 import { saveBox } from '../box/save.js';
 import { MinionsError } from '../core/errors.js';
 import { atomicWrite, exists, readJsonIfExists, sha256 } from '../core/fsutil.js';
@@ -78,9 +79,25 @@ async function projects() {
   return Promise.all((await projectList()).map(async (p) => ({
     ...p,
     external: await externalRunning(p.projectId).catch(() => false),
+    hostBrowser: await hostBrowserEnabled(p.projectId).catch(() => false),
     agents: await agentList(p.projectId).catch(() => []),
     data: (await exists(projectPaths(p.projectId).dataGitDir)),
   })));
+}
+
+const chromeState = async () => ({ token: !!(await hostBrowserToken()), profile: await chromeProfile() });
+
+// The owner's Chrome is this machine's alone: its switch for a project and the extension's token are asked of this
+// node directly and are not among what another machine may ask.
+async function chromeApi(method: string, path: string[], req: IncomingMessage): Promise<unknown> {
+  if (method !== 'POST' || path.length > 2) throw new MinionsError('NOT_FOUND', 'No such address.');
+  const b = await body(req);
+  if (path[1] === undefined) await setHostBrowserToken(typeof b.token === 'string' ? b.token : null);
+  else {
+    await repoPathOf(path[1]);
+    await setHostBrowser(path[1], b.on === true);
+  }
+  return chromeState();
 }
 
 // One change at a time per project: a box that is being built is not started a second time.
@@ -195,9 +212,10 @@ export async function startNode(o: NodeOptions = {}): Promise<NodeHandle> {
         const beat = setInterval(() => { if (!res.headersSent) res.writeHead(200, JSON_HEAD); res.write(' '); }, o.beatMs ?? BEAT_MS);
         try {
           if (path[0] === 'machines' || path[0] === 'peers') return send(res, 200, { ok: true, data: await lan.api(method, path, req) });
+          if (path[0] === 'chrome') return send(res, 200, { ok: true, data: await chromeApi(method, path, req) });
           const data = await api(method, path, req);
           // The list also has the projects of other machines that were added here, and says when a machine waits to be paired.
-          if (method === 'GET' && path.length === 1 && path[0] === 'projects') Object.assign(data as object, { projects: [...(data as { projects: unknown[] }).projects, ...await lan.projects()], waiting: lan.waiting() });
+          if (method === 'GET' && path.length === 1 && path[0] === 'projects') Object.assign(data as object, { projects: [...(data as { projects: unknown[] }).projects, ...await lan.projects()], waiting: lan.waiting(), chrome: await chromeState() });
           return send(res, 200, { ok: true, data });
         } finally {
           clearInterval(beat);
