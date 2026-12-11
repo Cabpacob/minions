@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -20,7 +20,7 @@ const runner: Runner = async (_cmd, args) => {
   if (a === 'image' && b === 'inspect') return state.images.has(args.at(-1)!) ? ok('sha') : no;
   if (a === 'build') { state.images.add(args[args.indexOf('--tag') + 1]!); return ok(); }
   if (a === 'container' && b === 'inspect') return state.container ? ok(`${state.container}\n`) : no;
-  if (a === 'run') state.container = `true ${args.at(-1)}`;
+  if (a === 'run') state.container = `true ${args.at(-1)} ${args.find((x) => x.startsWith('minions.box='))?.slice('minions.box='.length) ?? ''}`.trim();
   if (a === 'rm') state.container = null;
   return ok();
 };
@@ -57,6 +57,19 @@ describe('runArgs', () => {
     for (const flag of ['--privileged', '--pid', '--network', '--volume']) expect(args).not.toContain(flag);
     expect(args.join(' ')).not.toContain('docker.sock');
     expect(args.at(-1)).toBe('img');
+    expect(args.join(' ')).toContain('--memory 6g --cpus 4');
+    for (const flag of ['--publish', '--shm-size', '--label']) expect(args).not.toContain(flag);
+  });
+
+  it('applies the project\'s settings: limits, loopback ports and one more path for the clone', () => {
+    const args = runArgs({ name: 'n', image: 'img', boxDir: '/b', uid: 1, gid: 2, config: { repo: '/app', ports: [3000, 8080], memory: '12g', cpus: 8, shm: '1g' } });
+    expect(args.join(' ')).toContain('--memory 12g --cpus 8');
+    expect(args.join(' ')).toContain('--shm-size 1g');
+    expect(args.filter((a, i) => args[i - 1] === '--publish')).toEqual(['127.0.0.1:3000:3000', '127.0.0.1:8080:8080']);
+    expect(args).toContain('type=bind,source=/b/internal/workspace/repo,target=/app');
+    expect(args.filter((a) => a.startsWith('type=bind')).every((m) => m.includes('source=/b/'))).toBe(true);
+    for (const flag of ['--read-only', '--init', 'no-new-privileges']) expect(args).toContain(flag);
+    expect(args.at(-1)).toBe('img');
   });
 });
 
@@ -91,6 +104,33 @@ describe('boxUp', () => {
     calls = [];
     expect(await boxUp(ID, repo, { ...deps(), rebuild: true })).toMatchObject({ started: true });
     expect(did('build')).toEqual([expect.arrayContaining(['--no-cache'])]);
+  });
+
+  it('starts a new container when .minions/box.json changes, and only then', async () => {
+    writeFileSync(join(repo, '.minions', 'box.json'), '{"repo":"/app","ports":[8080]}');
+    expect(await boxUp(ID, repo, deps())).toMatchObject({ started: true });
+    expect(did('run')[0]).toEqual(expect.arrayContaining(['--publish', '127.0.0.1:8080:8080', `type=bind,source=${join(projectPaths(ID).boxDir, 'internal', 'workspace', 'repo')},target=/app`]));
+    // Docker refuses a bind mount whose source is missing.
+    expect(existsSync(join(projectPaths(ID).boxDir, 'internal', 'workspace', 'repo'))).toBe(true);
+    expect(JSON.parse(readFileSync(join(projectPaths(ID).boxDir, 'internal', 'home', '.claude.json'), 'utf8')).projects['/app']).toEqual({ hasTrustDialogAccepted: true });
+    calls = [];
+    expect(await boxUp(ID, repo, deps())).toMatchObject({ started: false });
+    expect(did('run')).toHaveLength(0);
+    writeFileSync(join(repo, '.minions', 'box.json'), '{"repo":"/app","ports":[8080],"memory":"12g"}');
+    expect(await boxUp(ID, repo, deps())).toMatchObject({ started: true });
+    expect(did('rm')).toHaveLength(1);
+    expect(did('run')[0]!.join(' ')).toContain('--memory 12g');
+    rmSync(join(repo, '.minions', 'box.json'));
+    calls = [];
+    expect(await boxUp(ID, repo, deps())).toMatchObject({ started: true });
+    expect(did('run')[0]!.join(' ')).toContain('--memory 6g');
+  });
+
+  it('refuses a box.json it does not understand before it builds or starts anything', async () => {
+    writeFileSync(join(repo, '.minions', 'box.json'), '{"repo":"/etc"}');
+    await expect(boxUp(ID, repo, deps())).rejects.toMatchObject({ code: 'PRECONDITION' });
+    expect(did('build')).toHaveLength(0);
+    expect(did('run')).toHaveLength(0);
   });
 
   it('says so when Docker is not reachable', async () => {

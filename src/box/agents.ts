@@ -7,7 +7,8 @@ import { MinionsError } from '../core/errors.js';
 import { run, type Runner } from '../core/exec.js';
 import { atomicWrite, readJsonIfExists } from '../core/fsutil.js';
 import { projectPaths } from '../core/paths.js';
-import { boxState, containerName } from './box.js';
+import { boxState, containerName, type BoxState } from './box.js';
+import { stampedRepo } from './config.js';
 import { REPO_DIR } from './seed.js';
 import { COORDINATOR, teamOn, teamRunning, teamStart, teamStop, WORKERS } from './team.js';
 
@@ -31,8 +32,10 @@ export const attachArgs = (projectId: string, name: string, term = process.env.T
 const transcript = (projectId: string, a: Agent) =>
   join(projectPaths(projectId).boxDir, 'internal', 'home', '.claude', 'projects', a.cwd.replace(/[^A-Za-z0-9]/g, '-'), `${a.session}.jsonl`);
 
-async function requireBox(projectId: string, runner: Runner): Promise<void> {
-  if (!(await boxState(projectId, runner))?.running) throw new MinionsError('PRECONDITION', 'The box is not running.', 'Run `minions box up`.');
+async function requireBox(projectId: string, runner: Runner): Promise<NonNullable<BoxState>> {
+  const box = await boxState(projectId, runner);
+  if (!box?.running) throw new MinionsError('PRECONDITION', 'The box is not running.', 'Run `minions box up`.');
+  return box;
 }
 
 async function running(projectId: string, runner: Runner): Promise<Set<string>> {
@@ -62,8 +65,9 @@ export async function agentNew(projectId: string, name: string | undefined, o: A
   if (ofTeam(chosen)) throw new MinionsError('PRECONDITION', `The name ${chosen} belongs to the minions team.`, 'Turn the team on with `minions box team on`.');
   if (!NAME.test(chosen)) throw new MinionsError('PRECONDITION', `'${chosen}' is not a usable agent name.`, 'Use lowercase letters, digits and dashes, at most 31 characters.');
   if (reg.agents[chosen]) throw new MinionsError('CONFLICT', `An agent named ${chosen} exists already.`, 'Pick another name, or attach to it with `minions agent attach`.');
-  await requireBox(projectId, runner);
-  const cwd = existsSync(join(projectPaths(projectId).boxDir, 'internal', 'workspace', 'repo')) ? REPO_DIR : '/workspace';
+  const box = await requireBox(projectId, runner);
+  // The clone's own path when the project gave it one (.minions/box.json), as this container was started.
+  const cwd = existsSync(join(projectPaths(projectId).boxDir, 'internal', 'workspace', 'repo')) ? stampedRepo(box.config) ?? REPO_DIR : '/workspace';
   reg.agents[chosen] = { session: randomUUID(), cwd, created: (o.now ?? (() => new Date()))().toISOString() };
   await atomicWrite(registryPath(projectId), `${JSON.stringify(reg, null, 2)}\n`, { mode: 0o600 });
   return agentStart(projectId, chosen, o);

@@ -2,7 +2,8 @@
 # Live check of the box (docs/design/boxes.md, steps 0.1 and 2.1-2.3): `minions box up` on a temporary project
 # builds the image, starts the container and clones the project into it; the script then checks that the
 # container is locked down, that everything it writes lands in box/internal, that agents start Claude Code in
-# tmux and come back after a new container, and that the project's .minions/Dockerfile is built on top.
+# tmux and come back after a new container, that the project's .minions/Dockerfile is built on top and that
+# its .minions/box.json is applied.
 # Prints PASS or FAIL per criterion and exits non-zero on any FAIL.
 #
 #   scripts/check-box.sh            run the checks and remove the container
@@ -97,6 +98,25 @@ check "the project's layer is in the container" "[ \"\$(in_box cat /opt/project-
 check "files in the box survived the new container" "[ \"\$(in_box cat /home/agent/a /workspace/b)\" = \"\$(printf 'a\nb')\" ]"
 check "the agents are listed as stopped after the new container" "[ \"\$($CLI agent list | grep -v ^external | grep -c stopped)\" = 2 ]"
 check "agent start brings agent-1 back" "$CLI agent start agent-1 | grep -q 'agent-1: started' && in_box tmux -L agents has-session -t =agent-1"
+
+# The project's own settings: .minions/box.json (limits, a port on this machine's loopback, one more path for the clone).
+PORT="$(node -e 'const s = require("net").createServer().listen(0, "127.0.0.1", () => { console.log(s.address().port); s.close(); })')"
+LAN_IP="$(hostname -I | awk '{print $1}')"
+printf '{ "repo": "/proj", "ports": [%s], "memory": "3g", "cpus": 2, "shm": "256m" }\n' "$PORT" > "$REPO/.minions/box.json"
+check "box up applies .minions/box.json in a new container" "$CLI box up | grep -q ': started on minions-box-${ID:0:8}:'"
+check "a second box up changes nothing" "$CLI box up | grep -q 'already running'"
+check "the clone is also at the path the project names" "[ \"\$(in_box git -C /proj rev-parse HEAD)\" = \"\$(in_box git -C /workspace/repo rev-parse HEAD)\" ] && in_box sh -c 'echo x > /proj/alias.t' && [ -f $BOX/internal/workspace/repo/alias.t ] && rm $BOX/internal/workspace/repo/alias.t"
+check "a new agent starts at that path" "$CLI agent new alias | grep -q '^alias: started' && [ \"\$(in_box tmux -L agents display -p -t '=alias:' '#{pane_current_path}')\" = /proj ]"
+check "the limits are the project's" "[ \"\$(inspect '{{.HostConfig.Memory}} {{.HostConfig.NanoCpus}} {{.HostConfig.ShmSize}}')\" = '3221225472 2000000000 268435456' ]"
+docker exec -d "$NAME" node -e "require('http').createServer((q, s) => s.end('from the box')).listen($PORT, '0.0.0.0')"
+sleep 1
+check "the port answers on this machine's loopback" "[ \"\$(curl -s --max-time 5 http://127.0.0.1:$PORT/)\" = 'from the box' ]"
+check "and on no other address of this machine" "[ -n \"$LAN_IP\" ] && ! curl -s --max-time 3 http://$LAN_IP:$PORT/ && [ \"\$(inspect '{{range \$p, \$b := .HostConfig.PortBindings}}{{range \$b}}{{.HostIp}} {{end}}{{end}}')\" = '127.0.0.1 ' ]"
+check "the container is as locked down as before" "[ \"\$(inspect '{{.HostConfig.ReadonlyRootfs}} {{.HostConfig.Privileged}} {{.HostConfig.CapDrop}}')\" = 'true false [ALL]' ] && [ -z \"\$(inspect '{{range .Mounts}}{{println .Source}}{{end}}' | grep -v \"^$BOX/\" | grep -v '^\$')\" ]"
+cp "$REPO/.minions/box.json" "$TMP/box.json"
+printf '{ "repo": "/etc" }\n' > "$REPO/.minions/box.json"
+check "a path of the system is refused, and the container stays" "! $CLI box up && [ \"\$(inspect '{{.State.Running}}')\" = true ]"
+cp "$TMP/box.json" "$REPO/.minions/box.json"
 
 # The box's git hook: a commit that holds a secret value named by a secret file of the box is refused.
 in_box sh -c 'cd /workspace/repo && echo "API_TOKEN=fake-secret-value-123456" > .env && echo "t = \"fake-secret-value-123456\"" > leak.txt && git add leak.txt'

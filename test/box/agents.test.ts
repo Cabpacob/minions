@@ -10,10 +10,10 @@ const ID = '3f2b8c1e-7d4a-4e9b-9c2f-1a2b3c4d5e6f';
 const ok = (stdout = ''): RunResult => ({ code: 0, stdout, stderr: '' });
 let home: string;
 let calls: string[][];
-let state: { box: boolean; sessions: Set<string> };
+let state: { box: boolean; sessions: Set<string>; config?: string };
 const runner: Runner = async (_cmd, args) => {
   calls.push(args);
-  if (args[0] === 'container') return state.box ? ok('true img\n') : { code: 1, stdout: '', stderr: '' };
+  if (args[0] === 'container') return state.box ? ok(`true img ${state.config ?? ''}\n`) : { code: 1, stdout: '', stderr: '' };
   if (args.includes('list-sessions')) return state.sessions.size ? ok([...state.sessions].join('\n')) : { code: 1, stdout: '', stderr: 'no server' };
   if (args.includes('new-session')) state.sessions.add(args[args.indexOf('-s') + 1]!);
   if (args.includes('kill-session')) state.sessions.delete(args.at(-1)!.slice(1));
@@ -39,6 +39,18 @@ describe('agents', () => {
     expect(new Set(ids).size).toBe(3);
     expect(started()[0]).toEqual(expect.arrayContaining(['-s', 'agent-1', '-c', '/workspace/repo', 'claude', '--mcp-config', '/etc/minions/mcp.json', '--session-id']));
     expect((await agentList(ID, { runner })).map((a) => `${a.name} ${a.running}`)).toEqual(['agent-1 true', 'agent-2 true', 'docs true']);
+  });
+
+  it('starts a new agent at the path the project gave its clone, as the running container has it', async () => {
+    state.config = '{"repo":"/app","ports":[8080]}';
+    await agentNew(ID, 'a', { runner });
+    expect(started()[0]).toEqual(expect.arrayContaining(['-s', 'a', '-c', '/app']));
+    // Its dialog is then looked for under that path's name.
+    const dir = join(projectPaths(ID).boxDir, 'internal', 'home', '.claude', 'projects', '-app');
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, `${started()[0]!.at(-1)!}.jsonl`), '{}\n');
+    await agentStop(ID, 'a', { runner });
+    expect(await agentStart(ID, 'a', { runner })).toMatchObject({ started: true, resumed: true });
   });
 
   it('takes an agent off the list, stopping it first, and keeps its dialog', async () => {

@@ -8,28 +8,38 @@ import { run, type Runner } from '../core/exec.js';
 import { sha256 } from '../core/fsutil.js';
 import { packageRoot, projectPaths, shortId } from '../core/paths.js';
 import type { BoxGit } from '../data/repos.js';
+import { configStamp, readBoxConfig, type BoxConfig } from './config.js';
 import { seedHome, seedRepo } from './seed.js';
 
 export interface BoxDeps { runner?: Runner; uid?: number; gid?: number; root?: string }
-export type BoxState = { running: boolean; image: string } | null;
+export type BoxState = { running: boolean; image: string; config: string } | null;
 
 const BASE = 'minions-box';
+const CONFIG_LABEL = 'minions.box';
 const BUILD_TIMEOUT_MS = 30 * 60_000;
 export const containerName = (projectId: string) => `${BASE}-${shortId(projectId)}`;
 
-export function runArgs(o: { name: string; image: string; boxDir: string; uid: number; gid: number }): string[] {
+export function runArgs(o: { name: string; image: string; boxDir: string; uid: number; gid: number; config?: BoxConfig }): string[] {
   const bind = (source: string, target: string, readonly = false) => ['--mount', `type=bind,source=${source},target=${target}${readonly ? ',readonly' : ''}`];
+  const c = o.config ?? {};
+  const stamp = configStamp(c);
   return ['run', '--detach', '--name', o.name, '--init', '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges',
-    '--user', `${o.uid}:${o.gid}`, '--pids-limit', '2048', '--memory', '6g', '--cpus', '4', '--restart', 'unless-stopped',
+    '--user', `${o.uid}:${o.gid}`, '--pids-limit', '2048', '--memory', c.memory ?? '6g', '--cpus', String(c.cpus ?? 4), '--restart', 'unless-stopped',
+    ...(c.shm ? ['--shm-size', c.shm] : []),
+    // A port of the box is reachable from this machine only.
+    ...(c.ports ?? []).flatMap((p) => ['--publish', `127.0.0.1:${p}:${p}`]),
+    ...(stamp ? ['--label', `${CONFIG_LABEL}=${stamp}`] : []),
     ...bind(join(o.boxDir, 'internal', 'home'), '/home/agent'), ...bind(join(o.boxDir, 'internal', 'workspace'), '/workspace'),
     ...bind(join(o.boxDir, 'internal', 'tmp'), '/tmp'),
+    ...(c.repo ? bind(join(o.boxDir, 'internal', 'workspace', 'repo'), c.repo) : []),
     ...bind(join(o.boxDir, 'etc', 'passwd'), '/etc/passwd', true), ...bind(join(o.boxDir, 'etc', 'group'), '/etc/group', true),
     o.image];
 }
 
 // passwd and group give the owner's uid the name `agent` inside the container, whatever that uid is.
-async function ensureBoxDirs(boxDir: string, uid: number, gid: number): Promise<void> {
-  for (const d of ['internal/home', 'internal/workspace', 'internal/tmp', 'etc']) await mkdir(join(boxDir, d), { recursive: true, mode: 0o700 });
+async function ensureBoxDirs(boxDir: string, uid: number, gid: number, repo: boolean): Promise<void> {
+  // The clone's folder must be there before the container when it is mounted at a path of its own.
+  for (const d of ['internal/home', 'internal/workspace', 'internal/tmp', 'etc', ...(repo ? ['internal/workspace/repo'] : [])]) await mkdir(join(boxDir, d), { recursive: true, mode: 0o700 });
   await writeFile(join(boxDir, 'etc', 'passwd'), `root:x:0:0:root:/root:/bin/sh\nagent:x:${uid}:${gid}::/home/agent:/bin/bash\n`);
   await writeFile(join(boxDir, 'etc', 'group'), `root:x:0:\nagent:x:${gid}:\n`);
 }
@@ -68,10 +78,10 @@ export async function ensureImage(projectId: string, repoPath: string, o: BoxDep
 }
 
 export async function boxState(projectId: string, runner: Runner = run): Promise<BoxState> {
-  const r = await runner('docker', ['container', 'inspect', '--format', '{{.State.Running}} {{.Config.Image}}', containerName(projectId)], { allowFailure: true });
+  const r = await runner('docker', ['container', 'inspect', '--format', `{{.State.Running}} {{.Config.Image}} {{index .Config.Labels "${CONFIG_LABEL}"}}`, containerName(projectId)], { allowFailure: true });
   if (r.code !== 0) return null;
-  const [running, image] = r.stdout.trim().split(' ');
-  return { running: running === 'true', image: image ?? '' };
+  const [running, image, ...config] = r.stdout.trim().split(' ');
+  return { running: running === 'true', image: image ?? '', config: config.join(' ') };
 }
 
 export async function boxUp(projectId: string, repoPath: string, o: BoxDeps & { rebuild?: boolean } = {}) {
@@ -79,16 +89,17 @@ export async function boxUp(projectId: string, repoPath: string, o: BoxDeps & { 
   await requireDocker(runner);
   const boxDir = projectPaths(projectId).boxDir;
   const name = containerName(projectId);
+  const config = await readBoxConfig(repoPath);
   const image = await ensureImage(projectId, repoPath, o);
   const uid = o.uid ?? process.getuid!();
   const gid = o.gid ?? process.getgid!();
-  await ensureBoxDirs(boxDir, uid, gid);
-  await seedHome(boxDir, repoPath, runner);
+  await ensureBoxDirs(boxDir, uid, gid, !!config.repo);
+  await seedHome(boxDir, repoPath, runner, config.repo);
   const cur = await boxState(projectId, runner);
-  const started = !(cur?.running && cur.image === image && !o.rebuild);
+  const started = !(cur?.running && cur.image === image && cur.config === configStamp(config) && !o.rebuild);
   if (started) {
     if (cur) await runner('docker', ['rm', '--force', name]);
-    await runner('docker', runArgs({ name, image, boxDir, uid, gid }));
+    await runner('docker', runArgs({ name, image, boxDir, uid, gid, config }));
   }
   const repo = await seedRepo(boxDir, repoPath, name, runner);
   return { name, image, started, seeded: repo.seeded };

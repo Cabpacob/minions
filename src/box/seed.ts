@@ -16,7 +16,7 @@ async function writeNew(file: string, text: string): Promise<void> {
   await writeFile(file, text, { mode: 0o600 });
 }
 
-export async function seedHome(boxDir: string, repoPath: string, runner: Runner = run): Promise<void> {
+export async function seedHome(boxDir: string, repoPath: string, runner: Runner = run, repoDir: string = REPO_DIR): Promise<void> {
   const home = join(boxDir, 'internal', 'home');
   const cfg = async (key: string) => (await runner('git', ['-C', repoPath, 'config', key], { allowFailure: true })).stdout.trim();
   const [name, email] = [await cfg('user.name'), await cfg('user.email')];
@@ -24,7 +24,7 @@ export async function seedHome(boxDir: string, repoPath: string, runner: Runner 
   // The container is the boundary, so agents work without permission prompts, trust their workspace and are not
   // offered another permission mode.
   await writeNew(join(home, '.claude', 'settings.json'), `${JSON.stringify({ skipDangerousModePermissionPrompt: true, permissions: { defaultMode: 'bypassPermissions' } }, null, 2)}\n`);
-  await writeNew(join(home, '.claude.json'), `${JSON.stringify({ hasSeenAutoDefaultNudge: true, projects: { [REPO_DIR]: { hasTrustDialogAccepted: true }, '/workspace': { hasTrustDialogAccepted: true } } }, null, 2)}\n`);
+  await writeNew(join(home, '.claude.json'), `${JSON.stringify({ hasSeenAutoDefaultNudge: true, projects: { [REPO_DIR]: { hasTrustDialogAccepted: true }, [repoDir]: { hasTrustDialogAccepted: true }, '/workspace': { hasTrustDialogAccepted: true } } }, null, 2)}\n`);
 }
 
 export async function seedRepo(boxDir: string, repoPath: string, container: string, runner: Runner = run): Promise<{ seeded: boolean; branch: string | null }> {

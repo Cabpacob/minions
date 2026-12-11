@@ -44,6 +44,12 @@ the node, the external agent and Docker.
   commands.
 - The project's image is `.minions/Dockerfile` in the main repository (`FROM` the minions box image), built by the
   node.
+- A project that needs more than the default container says so in `.minions/box.json`, next to the Dockerfile:
+  `memory` and `shm` (sizes like `8g`), `cpus`, `ports` (numbers from 1024; each is published on this machine's
+  loopback only, under the same number) and `repo` (one more path at which the project's clone is mounted, for
+  example `/app`; agents then start there). Nothing else is accepted, so the file cannot add a mount of the host,
+  a capability or a port that other machines reach. A change takes effect at the next `minions box up`, which
+  starts a new container.
 - Internal agents are plain Claude Code sessions in tmux inside the box. The minions team (coordinator, backlog,
   headless workers) is an option per project, off by default (`minions box team on`): it pays off for long
   unattended work on a code project and costs many administrative model calls on a small task. With it on, the
@@ -275,6 +281,15 @@ GitHub and Claude Code, and prints PASS or FAIL per criterion) and negative chec
   repository's own hook. *Result (2026-12-10):* live, an agent in bypass mode saw `API_TOKEN=[REDACTED…]` for
   `cat .env`, its stored dialog held no copy of the value, `git push` was denied "by enterprise managed
   settings", and a commit with the value was refused. The sync request waits for the node of stage 4.
+- **2.10 Done: a project's own settings for its container,** `.minions/box.json` (see "Architecture"): limits,
+  ports on this machine's loopback, one more path for the clone. The settings a container was started with are
+  kept in a label on it, so `box up` starts a new one exactly when they change, and a new agent starts at the
+  path that container has. The file is read from the owner's checkout, like the Dockerfile: what an agent commits
+  to it takes effect when the checkout has it and the box is started again. *Result (2026-12-11):* live in
+  `scripts/check-box.sh` (58 of 58): the clone is at both paths, a new agent starts at the new one, memory, CPUs
+  and shared memory are the project's, the port answers on 127.0.0.1 and on no other address of the machine,
+  the container is as locked down as before, and a path of the system is refused with the container left running.
+  The same script against the build before this step fails seven of these.
 
 ### Stage 3. Project tools
 
