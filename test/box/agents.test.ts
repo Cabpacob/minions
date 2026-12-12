@@ -4,17 +4,18 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { Runner, RunResult } from '../../src/core/exec.js';
 import { projectPaths } from '../../src/core/paths.js';
-import { agentList, agentNew, agentRemove, agentStart, agentStop, attachArgs } from '../../src/box/agents.js';
+import { agentList, agentNew, agentRemove, agentStart, agentStop, attachArgs, playwrightEnabled, setPlaywright } from '../../src/box/agents.js';
 
 const ID = '3f2b8c1e-7d4a-4e9b-9c2f-1a2b3c4d5e6f';
 const ok = (stdout = ''): RunResult => ({ code: 0, stdout, stderr: '' });
 let home: string;
 let calls: string[][];
-let state: { box: boolean; sessions: Set<string>; config?: string; claude?: string };
+let state: { box: boolean; sessions: Set<string>; config?: string; claude?: string; mcp?: string };
 const runner: Runner = async (_cmd, args) => {
   calls.push(args);
   if (args[0] === 'container') return state.box ? ok(`true img ${state.config ?? ''}\n`) : { code: 1, stdout: '', stderr: '' };
   // Claude Code's folder inside the box; an image may move it.
+  if (args[2] === 'cat') return ok(state.mcp ?? '');
   if (args[2] === 'sh') return existsSync(join(state.claude ?? join(projectPaths(ID).boxDir, 'internal', 'home', '.claude'), args.at(-1)!)) ? ok() : { code: 1, stdout: '', stderr: '' };
   if (args.includes('list-sessions')) return state.sessions.size ? ok([...state.sessions].join('\n')) : { code: 1, stdout: '', stderr: 'no server' };
   if (args.includes('new-session')) state.sessions.add(args[args.indexOf('-s') + 1]!);
@@ -53,6 +54,19 @@ describe('agents', () => {
     writeFileSync(join(dir, `${started()[0]!.at(-1)!}.jsonl`), '{}\n');
     await agentStop(ID, 'a', { runner });
     expect(await agentStart(ID, 'a', { runner })).toMatchObject({ started: true, resumed: true });
+  });
+
+  it('starts agents without the box\'s Playwright servers while Playwright is off for the project', async () => {
+    state.mcp = JSON.stringify({ mcpServers: { browser: { command: 'playwright-mcp', args: ['--headless'] }, chrome: { command: 'npx', args: ['@playwright/mcp@latest', '--extension'] }, db: { command: 'db-mcp' } } });
+    expect(await playwrightEnabled(ID)).toBe(true);
+    await setPlaywright(ID, false);
+    expect(await playwrightEnabled(ID)).toBe(false);
+    await agentNew(ID, 'a', { runner });
+    const args = started()[0]!;
+    expect(JSON.parse(args[args.indexOf('--mcp-config') + 1]!)).toEqual({ mcpServers: { db: { command: 'db-mcp' } } });
+    await setPlaywright(ID, true);
+    await agentNew(ID, 'b', { runner });
+    expect(started()[1]).toEqual(expect.arrayContaining(['--mcp-config', '/etc/minions/mcp.json']));
   });
 
   it('takes an agent off the list, stopping it first, and keeps its dialog', async () => {

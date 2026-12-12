@@ -4,7 +4,7 @@ import { randomBytes } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { mkdir, readdir, readFile, rm, stat, unlink, writeFile } from 'node:fs/promises';
 import { extname, join } from 'node:path';
-import { agentList, agentNew, agentRemove, agentStart, agentStop } from '../box/agents.js';
+import { agentList, agentNew, agentRemove, agentStart, agentStop, playwrightEnabled, setPlaywright } from '../box/agents.js';
 import { boxDown, boxUp } from '../box/box.js';
 import { externalRunning, externalStart, externalStop } from '../box/external.js';
 import { MAX_FILE_BODY, saveUpload } from '../box/files.js';
@@ -81,6 +81,7 @@ async function projects() {
     ...p,
     external: await externalRunning(p.projectId).catch(() => false),
     hostBrowser: await hostBrowserEnabled(p.projectId).catch(() => false),
+    playwright: await playwrightEnabled(p.projectId).catch(() => true),
     agents: await agentList(p.projectId).catch(() => []),
     data: (await exists(projectPaths(p.projectId).dataGitDir)),
   })));
@@ -145,6 +146,10 @@ async function api(method: string, path: string[], req: IncomingMessage): Promis
   if (what === 'box' && name === 'rebuild') return queued(id, () => boxUp(id, repoPath, { rebuild: true }));
   if (what === 'box' && name === 'down') return queued(id, () => boxDown(id));
   if (what === 'sync') return queued(id, () => saveBox(id, repoPath));
+  if (what === 'playwright' && !name) {
+    await setPlaywright(id, (await body(req)).on === true);
+    return { playwright: await playwrightEnabled(id) };
+  }
   if (what === 'external' && name === 'start') return externalStart(id, repoPath);
   if (what === 'external' && name === 'stop') return externalStop(id);
   if (what === 'agents' && !name) return agentNew(id, String((await body(req)).name ?? '') || undefined);

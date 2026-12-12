@@ -2,10 +2,11 @@
 // name and a fixed Claude session id, so its dialog continues after the box restarts.
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { MinionsError } from '../core/errors.js';
 import { run, type Runner } from '../core/exec.js';
-import { atomicWrite, readJsonIfExists } from '../core/fsutil.js';
+import { atomicWrite, exists, readJsonIfExists } from '../core/fsutil.js';
 import { projectPaths } from '../core/paths.js';
 import { boxState, claudeHas, containerName, type BoxState } from './box.js';
 import { stampedRepo } from './config.js';
@@ -37,6 +38,24 @@ async function requireBox(projectId: string, runner: Runner): Promise<NonNullabl
   return box;
 }
 
+// Playwright for the agents of a box, on unless the owner turned it off (docs/design/web-client.md). It reaches an
+// agent when it starts.
+const noPlaywright = (projectId: string) => join(projectPaths(projectId).dir, 'no-playwright');
+export const playwrightEnabled = async (projectId: string) => !(await exists(noPlaywright(projectId)));
+export async function setPlaywright(projectId: string, on: boolean): Promise<void> {
+  if (on) { await rm(noPlaywright(projectId), { force: true }); return; }
+  await mkdir(projectPaths(projectId).dir, { recursive: true, mode: 0o700 });
+  await writeFile(noPlaywright(projectId), '');
+}
+
+// The box's MCP servers but those that run Playwright, as the JSON --mcp-config takes.
+async function mcpWithoutPlaywright(projectId: string, runner: Runner): Promise<string> {
+  const r = await runner('docker', ['exec', containerName(projectId), 'cat', MCP_CONFIG], { allowFailure: true });
+  let servers: Record<string, { command?: unknown; args?: unknown }> = {};
+  try { servers = (JSON.parse(r.stdout) as { mcpServers?: typeof servers }).mcpServers ?? {}; } catch { /* the box has none */ }
+  return JSON.stringify({ mcpServers: Object.fromEntries(Object.entries(servers).filter(([, v]) => !/playwright/i.test(JSON.stringify([v.command, v.args])))) });
+}
+
 async function running(projectId: string, runner: Runner): Promise<Set<string>> {
   const r = await runner('docker', tmux(projectId, ['list-sessions', '-F', '#{session_name}']), { allowFailure: true });
   return new Set(r.code === 0 ? r.stdout.split('\n').filter(Boolean) : []);
@@ -50,8 +69,9 @@ export async function agentStart(projectId: string, name: string, o: AgentDeps =
   await requireBox(projectId, runner);
   if ((await running(projectId, runner)).has(name)) return { name, started: false, resumed: false };
   const resumed = await claudeHas(projectId, dialog(agent), runner);
+  const mcp = await playwrightEnabled(projectId) ? MCP_CONFIG : await mcpWithoutPlaywright(projectId, runner);
   await runner('docker', tmux(projectId, ['new-session', '-d', '-s', name, '-x', '200', '-y', '50', '-c', agent.cwd,
-    'claude', '--mcp-config', MCP_CONFIG, resumed ? '--resume' : '--session-id', agent.session]));
+    'claude', '--mcp-config', mcp, resumed ? '--resume' : '--session-id', agent.session]));
   return { name, started: true, resumed };
 }
 

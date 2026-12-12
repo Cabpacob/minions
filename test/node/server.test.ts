@@ -170,6 +170,16 @@ describe('the node', () => {
     expect((await post(`chrome/${PROJECT}/x`, { on: true }, cookie)).status).toBe(404);
   });
 
+  it('turns Playwright off and on for a project, and lists it', async () => {
+    const cookie = await signIn();
+    await saveRegistry({ version: 1, projects: { [PROJECT]: { gitCommonDir: '/work/app/.git', repoPath: '/work/app', visibility: 'private' } } });
+    const post = async (on: boolean) => ((await (await fetch(`${base}/api/projects/${PROJECT}/playwright`, { method: 'POST', headers: { ...origin, cookie, 'content-type': 'application/json' }, body: JSON.stringify({ on }) })).json()) as { data: unknown }).data;
+    expect(await post(false)).toEqual({ playwright: false });
+    expect(existsSync(join(home, 'projects', PROJECT, 'no-playwright'))).toBe(true);
+    expect(await post(true)).toEqual({ playwright: true });
+    expect(existsSync(join(home, 'projects', PROJECT, 'no-playwright'))).toBe(false);
+  });
+
   it('takes a file for an agent as base64 in JSON, larger than other requests may be', async () => {
     const cookie = await signIn();
     const repo = join(home, 'app');

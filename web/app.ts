@@ -13,6 +13,8 @@ interface Project {
   publish?: boolean;
   /** The owner let the agents of this box use the Chrome of the machine the project is on. */
   hostBrowser?: boolean;
+  /** The agents of this box get Playwright's browsers when they start. */
+  playwright?: boolean;
 }
 /** The Playwright extension in this machine's Chrome: whether its token is saved here, and the profile that has it. */
 interface Chrome { token: boolean; profile: string | null }
@@ -100,8 +102,11 @@ function projectBlock(p: Project): HTMLElement {
     el('button', { disabled: working, title: 'Build the image again and start a fresh container', onclick: () => act(id, () => call('POST', `${at(p)}/box/rebuild`)) }, 'Rebuild'),
     el('button', { disabled: working || !p.data, title: 'Save the box to the data repository now', onclick: () => act(id, () => call('POST', `${at(p)}/sync`)) }, 'Save now'));
   if (p.publish) controls.append(el('button', { disabled: working, title: 'Review what the box has that the public repository does not, and publish what you choose', onclick: () => { void publishDialog(p); } }, 'Publish…'));
+  const playwright = p.playwright !== false;
+  controls.append(el('button', { class: playwright ? 'lit' : '', disabled: working, title: `${playwright ? 'The agents of this box get' : 'The agents of this box do not get'} Playwright: the box's own browser and the way to your Chrome. A change reaches an agent when it starts again (stop, then open it).`,
+    onclick: () => act(id, () => call('POST', `${at(p)}/playwright`, { on: !playwright })) }, playwright ? 'Playwright: on' : 'Playwright: off'));
   // Chrome is that of the machine the project is on, and is allowed there.
-  if (!p.peer) controls.append(el('button', { class: p.hostBrowser ? 'lit' : '', title: p.hostBrowser ? 'The agents of this box may use your Chrome' : 'The agents of this box cannot reach your Chrome', onclick: () => chromeDialog(p) }, p.hostBrowser ? 'Chrome: on' : 'Chrome: off'));
+  if (!p.peer) controls.append(el('button', { class: p.hostBrowser && playwright ? 'lit' : '', disabled: !playwright, title: !playwright ? 'Playwright is off for this box' : p.hostBrowser ? 'The agents of this box may use your Chrome' : 'The agents of this box cannot reach your Chrome', onclick: () => chromeDialog(p) }, p.hostBrowser ? 'Chrome: on' : 'Chrome: off'));
   const inside = el('div', { class: 'inside' });
   if (up) {
     for (const a of p.agents) {
