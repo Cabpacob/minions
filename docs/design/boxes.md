@@ -147,8 +147,9 @@ the node, the external agent and Docker.
   sequence (OSC 52): what was selected in its copy mode, and what `tmux load-buffer -w` loads, which is how Claude
   Code copies what the mouse selected in it. The page puts that text on the clipboard. A browser that lets a page
   write there only shortly after a click or a key (Firefox, Safari) may refuse: the terminal then shows a bar
-  whose button copies. The same sequence can ask for the clipboard's content instead; the page never answers, so
-  nothing in a box reads what the owner copied.
+  whose button copies. It shows the same bar for a copy made more than a few seconds after the owner's last click or
+  key in that terminal, so a box cannot fill the clipboard when it likes. The same sequence can ask for the
+  clipboard's content instead; the page never answers, so nothing in a box reads what the owner copied.
 - The node serves the UI on 127.0.0.1 only.
 
 ## Host browser

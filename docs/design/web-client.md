@@ -12,8 +12,8 @@ outer terminal as OSC 52. A drag on a screen without the mouse (the trust questi
 ends the same way. The page ignores OSC 52, so nothing reaches the clipboard. No change in tmux is needed.
 
 - `web/app.ts`: an OSC 52 handler on each terminal writes the text to the clipboard. It acts only within a few seconds
-  after a mouse button or a key in that terminal, so a box cannot fill the owner's clipboard when it likes. A request
-  to read the clipboard (`?`) gets no answer.
+  after a mouse button or a key in that terminal, so a box cannot fill the owner's clipboard when it likes; later, the
+  terminal offers the text in a bar with a `Copy` button. A request to read the clipboard (`?`) gets no answer.
 - The page's own selection (Shift+drag, which xterm.js keeps to itself) is copied on release, by Ctrl+Shift+C, and by
   Ctrl+C while something is selected; without a selection Ctrl+C still goes to the agent.
 

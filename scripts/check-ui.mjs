@@ -41,6 +41,11 @@ await check('"+ New agent" creates an agent and opens its terminal', async () =>
 // and for `tmux load-buffer -w`, the way Claude Code copies what the mouse selected.
 const tmux = (args, input) => execFileSync('docker', ['exec', '-i', BOX, 'tmux', '-L', 'agents', ...args], { input, encoding: 'utf8' });
 const terminal = () => tmux(['list-clients', '-F', '#{client_name}']).trim().split('\n')[0];
+// With a click in the terminal first: long after the last one the page only offers what the box copies.
+const copyInBox = async (text) => {
+  await desk.locator('.terminal-pane.active').click({ position: { x: 300, y: 300 } });
+  tmux(['load-buffer', '-w', '-t', terminal(), '-'], text);
+};
 const clipboard = () => desk.evaluate(() => navigator.clipboard.readText());
 // Asked from here, time after time: waitForFunction takes the promise of a question like this one for a yes.
 const onClipboard = async (text) => {
@@ -52,7 +57,7 @@ const onClipboard = async (text) => {
 };
 await check('what is copied in the box reaches the clipboard of the browser', async () => {
   await desk.evaluate(() => navigator.clipboard.writeText('what the owner copied before'));
-  tmux(['load-buffer', '-w', '-t', terminal(), '-'], 'copied in the box: naïve «привет» 🙂\n  second line');
+  await copyInBox('copied in the box: naïve «привет» 🙂\n  second line');
   return onClipboard('copied in the box: naïve «привет» 🙂\n  second line');
 });
 await check('when the browser refuses, the terminal offers the text and its button copies it', async () => {
@@ -61,7 +66,7 @@ await check('when the browser refuses, the terminal offers the text and its butt
     const real = navigator.clipboard.writeText.bind(navigator.clipboard);
     navigator.clipboard.writeText = () => { navigator.clipboard.writeText = real; return Promise.reject(new DOMException('not now', 'NotAllowedError')); };
   });
-  tmux(['load-buffer', '-w', '-t', terminal(), '-'], 'copied a second time');
+  await copyInBox('copied a second time');
   const offer = desk.locator('.terminal-pane.active .offer');
   await offer.waitFor({ timeout: 10000 });
   const kept = (await clipboard()).startsWith('copied in the box');
@@ -73,9 +78,9 @@ await check('a later copy that the browser lets through takes the offer away', a
     const real = navigator.clipboard.writeText.bind(navigator.clipboard);
     navigator.clipboard.writeText = () => { navigator.clipboard.writeText = real; return Promise.reject(new DOMException('not now', 'NotAllowedError')); };
   });
-  tmux(['load-buffer', '-w', '-t', terminal(), '-'], 'copied a third time');
+  await copyInBox('copied a third time');
   await desk.locator('.terminal-pane.active .offer').waitFor({ timeout: 10000 });
-  tmux(['load-buffer', '-w', '-t', terminal(), '-'], 'copied a fourth time');
+  await copyInBox('copied a fourth time');
   return (await onClipboard('copied a fourth time')) && (await desk.locator('.offer').count()) === 0;
 });
 await check('the box cannot read the clipboard of the browser: the terminal does not answer the request', async () => {

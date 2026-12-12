@@ -159,17 +159,19 @@ const toClipboard = async (text: string) => { try { await navigator.clipboard.wr
 // there unasked: Chrome lets it while the page has the focus, Firefox and Safari only shortly after a click or a
 // key. Where it refuses, the terminal shows a bar whose button copies: a click is what the browser waits for. There
 // is one clipboard, so a later copy in any terminal takes the place of what an earlier one offers.
-async function copy(t: Tab, text: string): Promise<void> {
+async function copy(t: Tab, text: string, onlyOffer = false): Promise<void> {
   const forget = () => { for (const old of document.querySelectorAll('.offer')) old.remove(); };
   forget();
-  if (await toClipboard(text)) return;
+  if (!onlyOffer && await toClipboard(text)) return;
   forget();
-  const say = el('span', {}, `Copied in the terminal: ${text.length} character${text.length === 1 ? '' : 's'}. The browser lets this page put them on the clipboard only at a click.`);
+  const say = el('span', {}, `Copied in the terminal: ${text.length} character${text.length === 1 ? '' : 's'}. A click puts this on the clipboard.`);
   const bar = el('div', { class: 'offer' }, say,
     el('button', { onclick: () => { void toClipboard(text).then((done) => { if (done) bar.remove(); else say.textContent = 'The browser refused to copy this, even at a click. Check that it lets this page use the clipboard.'; t.term.focus(); }); } }, 'Copy'),
     el('button', { onclick: () => { bar.remove(); t.term.focus(); } }, 'Dismiss'));
   t.pane.append(bar);
 }
+
+const COPY_AFTER_TOUCH_MS = 5000;
 
 function openTab(p: Project, agent: string): void {
   const key = `${keyOf(p)}/${agent}`;
@@ -184,15 +186,31 @@ function openTab(p: Project, agent: string): void {
   const t: Tab = { key, projectId: p.projectId, peer: p.peer, agent, title: `${p.name} / ${agent}`, pane, term, fit, ws: null };
   term.onData((data) => send(t, { type: 'input', data }));
   term.onResize(({ cols, rows }) => send(t, { type: 'resize', cols, rows }));
+  // The agent may set the clipboard by itself only just after the owner clicked or typed here; later its text is only
+  // offered. A click on the offer is none of these, and must not copy the selection in place of what is offered.
+  let touched = 0;
+  for (const type of ['mousedown', 'mouseup', 'keydown'] as const) {
+    pane.addEventListener(type, (e) => {
+      if ((e.target as Element).closest('.offer')) return;
+      touched = Date.now();
+      // What is selected with Shift held is the page's own selection: copied when the button is let go.
+      if (type === 'mouseup' && term.hasSelection()) void copy(t, term.getSelection());
+    }, true);
+  }
   // tmux hands the terminal what was copied in it (OSC 52): a selection made with the mouse in Claude Code or in
   // tmux's copy mode. A request to read the clipboard comes the same way and is never answered.
   term.parser.registerOscHandler(52, (payload) => {
     const text = copied(payload);
-    if (text !== null) void copy(t, text);
+    if (text !== null) void copy(t, text, Date.now() - touched > COPY_AFTER_TOUCH_MS);
     return true;
   });
-  // Shift+Enter is a new line in Claude Code, not "send": pass it on as Alt+Enter, which every terminal can say.
   term.attachCustomKeyEventHandler((e) => {
+    // Ctrl+C with the page's selection is the browser's copy; without one it goes to the agent.
+    if (e.ctrlKey && !e.altKey && !e.metaKey && e.code === 'KeyC' && (e.shiftKey || term.hasSelection())) {
+      if (e.shiftKey) { e.preventDefault(); if (e.type === 'keydown' && term.hasSelection()) void copy(t, term.getSelection()); }
+      return false;
+    }
+    // Shift+Enter is a new line in Claude Code, not "send": pass it on as Alt+Enter, which every terminal can say.
     if (e.key !== 'Enter' || !e.shiftKey) return true;
     if (e.type === 'keydown') send(t, { type: 'input', data: '\x1b\r' });
     return false;
