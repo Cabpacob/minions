@@ -4,7 +4,7 @@ import { randomBytes } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { mkdir, readdir, readFile, rm, stat, unlink, writeFile } from 'node:fs/promises';
 import { extname, join } from 'node:path';
-import { agentList, agentNew, agentRemove, agentStart, agentStop, playwrightEnabled, setPlaywright } from '../box/agents.js';
+import { agentList, agentNew, agentRemove, agentRename, agentStart, agentStop, playwrightEnabled, setPlaywright } from '../box/agents.js';
 import { boxDown, boxUp } from '../box/box.js';
 import { externalRunning, externalStart, externalStop } from '../box/external.js';
 import { MAX_FILE_BODY, saveUpload } from '../box/files.js';
@@ -156,6 +156,7 @@ async function api(method: string, path: string[], req: IncomingMessage): Promis
   if (what === 'agents' && name && verb === 'start') return agentStart(id, name);
   if (what === 'agents' && name && verb === 'stop') return agentStop(id, name);
   if (what === 'agents' && name && verb === 'remove') return agentRemove(id, name);
+  if (what === 'agents' && name && verb === 'rename') return agentRename(id, name, String((await body(req)).to ?? ''));
   if (what === 'agents' && name && verb === 'files') {
     const b = await body(req, MAX_FILE_BODY);
     return saveUpload(id, repoPath, name, String(b.name ?? ''), Buffer.from(String(b.data ?? ''), 'base64'));

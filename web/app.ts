@@ -71,10 +71,22 @@ function ago(iso: string | null): string {
   return min < 1 ? 'saved just now' : min < 60 ? `saved ${min} min ago` : min < 1440 ? `saved ${Math.round(min / 60)} h ago` : `saved ${Math.round(min / 1440)} d ago`;
 }
 
+// A new name for an internal agent; its open terminal follows it.
+function renameAgent(p: Project, name: string): void {
+  const to = prompt(`A new name for ${name}: lowercase letters, digits and dashes.`, name)?.trim();
+  if (!to || to === name) return;
+  void act(`${keyOf(p)}/${name}`, async () => {
+    await call('POST', `${at(p)}/agents/${part(name)}/rename`, { to });
+    const tab = tabs.find((t) => t.key === `${keyOf(p)}/${name}`);
+    if (tab) Object.assign(tab, { key: `${keyOf(p)}/${to}`, agent: to, title: `${p.name} / ${to}` });
+  });
+}
+
 function agentRow(p: Project, name: string, running: boolean, where: string, stop: (() => Promise<unknown>) | null, remove?: () => Promise<unknown>): HTMLElement {
   const open = el('button', { class: 'agent', title: `Open the terminal of ${name}`, onclick: () => openTab(p, name) },
     el('span', { class: `lamp${running ? ' on' : ''}` }), el('span', { class: 'name' }, name), el('span', { class: 'where' }, where));
   const row = el('div', { class: 'row' }, open);
+  if (remove) row.append(el('button', { class: 'stop', title: `Give ${name} another name`, onclick: () => renameAgent(p, name) }, 'rename'));
   if (running && stop) row.append(el('button', { class: 'stop', title: `Stop ${name}`, onclick: () => act(`${keyOf(p)}/${name}`, stop) }, 'stop'));
   if (!running && remove) {
     row.append(el('button', { class: 'stop', title: `Take ${name} off the list`, onclick: () => {

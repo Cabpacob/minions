@@ -75,15 +75,19 @@ export async function agentStart(projectId: string, name: string, o: AgentDeps =
   return { name, started: true, resumed };
 }
 
+function checkNewName(reg: Registry, name: string): void {
+  if (name === 'external') throw new MinionsError('PRECONDITION', 'The name external belongs to the external agent.', 'Start that one with `minions agent external`.');
+  if (ofTeam(name)) throw new MinionsError('PRECONDITION', `The name ${name} belongs to the minions team.`, 'Turn the team on with `minions box team on`.');
+  if (!NAME.test(name)) throw new MinionsError('PRECONDITION', `'${name}' is not a usable agent name.`, 'Use lowercase letters, digits and dashes, at most 31 characters.');
+  if (Object.hasOwn(reg.agents, name)) throw new MinionsError('CONFLICT', `An agent named ${name} exists already.`, 'Pick another name, or attach to it with `minions agent attach`.');
+}
+
 export async function agentNew(projectId: string, name: string | undefined, o: AgentDeps = {}) {
   const runner = o.runner ?? run;
   const reg = await load(projectId);
   let chosen = name;
   for (let n = 1; !chosen; n++) if (!reg.agents[`agent-${n}`]) chosen = `agent-${n}`;
-  if (chosen === 'external') throw new MinionsError('PRECONDITION', 'The name external belongs to the external agent.', 'Start that one with `minions agent external`.');
-  if (ofTeam(chosen)) throw new MinionsError('PRECONDITION', `The name ${chosen} belongs to the minions team.`, 'Turn the team on with `minions box team on`.');
-  if (!NAME.test(chosen)) throw new MinionsError('PRECONDITION', `'${chosen}' is not a usable agent name.`, 'Use lowercase letters, digits and dashes, at most 31 characters.');
-  if (reg.agents[chosen]) throw new MinionsError('CONFLICT', `An agent named ${chosen} exists already.`, 'Pick another name, or attach to it with `minions agent attach`.');
+  checkNewName(reg, chosen);
   const box = await requireBox(projectId, runner);
   // The clone's own path when the project gave it one (.minions/box.json), as this container was started.
   const cwd = existsSync(join(projectPaths(projectId).boxDir, 'internal', 'workspace', 'repo')) ? stampedRepo(box.config) ?? REPO_DIR : '/workspace';
@@ -110,6 +114,20 @@ export async function agentStop(projectId: string, name: string, o: AgentDeps = 
   const was = (await boxState(projectId, runner))?.running ? (await running(projectId, runner)).has(name) : false;
   if (was) await runner('docker', tmux(projectId, ['kill-session', '-t', `=${name}`]));
   return { name, stopped: was };
+}
+
+/** Gives an agent another name, in its place in the list; one that runs keeps running, its terminals attached. */
+export async function agentRename(projectId: string, from: string, to: string, o: AgentDeps = {}) {
+  const runner = o.runner ?? run;
+  const reg = await load(projectId);
+  if (ofTeam(from) || !Object.hasOwn(reg.agents, from)) throw new MinionsError('NOT_FOUND', `No agent named ${from}.`, 'See `minions agent list`.');
+  checkNewName(reg, to);
+  if ((await boxState(projectId, runner))?.running && (await running(projectId, runner)).has(from)) {
+    await runner('docker', tmux(projectId, ['rename-session', '-t', `=${from}`, to]));
+  }
+  reg.agents = Object.fromEntries(Object.entries(reg.agents).map(([name, a]) => [name === from ? to : name, a]));
+  await atomicWrite(registryPath(projectId), `${JSON.stringify(reg, null, 2)}\n`, { mode: 0o600 });
+  return { name: to, from };
 }
 
 /** Takes an agent off the list, stopping it first. Its dialog stays in the box and can be continued with /resume. */
