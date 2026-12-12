@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { Runner, RunResult } from '../../src/core/exec.js';
 import { projectPaths } from '../../src/core/paths.js';
-import { externalCommands, externalSettings, externalStart, externalStop } from '../../src/box/external.js';
+import { externalCommands, externalSettings, externalStart, externalStop, externalTitle } from '../../src/box/external.js';
 
 const ID = '3f2b8c1e-7d4a-4e9b-9c2f-1a2b3c4d5e6f';
 const ok = (stdout = ''): RunResult => ({ code: 0, stdout, stderr: '' });
@@ -15,6 +15,7 @@ const runner: Runner = async (_cmd, args) => {
   calls.push(args);
   if (args[0] === '-V') return state.tmux ? ok('tmux 3.4') : { code: 127, stdout: '', stderr: '' };
   if (args.includes('has-session')) return state.session ? ok() : { code: 1, stdout: '', stderr: '' };
+  if (args.includes('list-sessions')) return state.session ? ok('external\t✳ Playwright for both browsers\n') : { code: 1, stdout: '', stderr: 'no server' };
   if (args.includes('new-session')) state.session = true;
   if (args.includes('kill-session')) state.session = false;
   return ok();
@@ -88,5 +89,11 @@ describe('externalStart', () => {
   it('says so when tmux is missing', async () => {
     state.tmux = false;
     await expect(externalStart(ID, '/work/app', { runner, cli: '/c' })).rejects.toMatchObject({ code: 'PRECONDITION' });
+  });
+
+  it('reads the title of the external agent\'s session while it runs', async () => {
+    expect(await externalTitle(ID, runner)).toBeUndefined();
+    state.session = true;
+    expect(await externalTitle(ID, runner)).toBe('Playwright for both browsers');
   });
 });

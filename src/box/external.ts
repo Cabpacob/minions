@@ -8,6 +8,7 @@ import { MinionsError } from '../core/errors.js';
 import { run, type Runner } from '../core/exec.js';
 import { hostRoot, packageRoot, projectPaths, shortId } from '../core/paths.js';
 import { HOST_SECRET_DIRS } from '../runtime/coordinator.js';
+import { SESSIONS_FORMAT, titledSessions } from './agents.js';
 
 export const EXTERNAL = 'external';
 const socket = (projectId: string) => `minions-ext-${shortId(projectId)}`;
@@ -77,6 +78,12 @@ async function prepare(projectId: string, repoPath: string, cli: string): Promis
 
 export async function externalRunning(projectId: string, runner: Runner = run): Promise<boolean> {
   return (await runner('tmux', tmux(projectId, ['has-session', '-t', `=${EXTERNAL}`]), { allowFailure: true }).catch(() => ({ code: 1 }))).code === 0;
+}
+
+/** The title Claude Code gave the external agent's session, while it runs. */
+export async function externalTitle(projectId: string, runner: Runner = run): Promise<string | undefined> {
+  const r = await runner('tmux', tmux(projectId, ['list-sessions', '-F', SESSIONS_FORMAT]), { allowFailure: true }).catch(() => null);
+  return r?.code === 0 ? titledSessions(r.stdout).get(EXTERNAL) : undefined;
 }
 
 export async function externalStart(projectId: string, repoPath: string, o: { runner?: Runner; cli?: string } = {}) {

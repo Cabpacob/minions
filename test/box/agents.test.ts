@@ -4,20 +4,20 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { Runner, RunResult } from '../../src/core/exec.js';
 import { projectPaths } from '../../src/core/paths.js';
-import { agentList, agentNew, agentRemove, agentRename, agentStart, agentStop, attachArgs, playwrightEnabled, setPlaywright } from '../../src/box/agents.js';
+import { agentList, agentNew, agentRemove, agentRename, agentStart, agentStop, attachArgs, claudeTitle, playwrightEnabled, setPlaywright } from '../../src/box/agents.js';
 
 const ID = '3f2b8c1e-7d4a-4e9b-9c2f-1a2b3c4d5e6f';
 const ok = (stdout = ''): RunResult => ({ code: 0, stdout, stderr: '' });
 let home: string;
 let calls: string[][];
-let state: { box: boolean; sessions: Set<string>; config?: string; claude?: string; mcp?: string };
+let state: { box: boolean; sessions: Set<string>; config?: string; claude?: string; mcp?: string; titles?: Record<string, string> };
 const runner: Runner = async (_cmd, args) => {
   calls.push(args);
   if (args[0] === 'container') return state.box ? ok(`true img ${state.config ?? ''}\n`) : { code: 1, stdout: '', stderr: '' };
   // Claude Code's folder inside the box; an image may move it.
   if (args[2] === 'cat') return ok(state.mcp ?? '');
   if (args[2] === 'sh') return existsSync(join(state.claude ?? join(projectPaths(ID).boxDir, 'internal', 'home', '.claude'), args.at(-1)!)) ? ok() : { code: 1, stdout: '', stderr: '' };
-  if (args.includes('list-sessions')) return state.sessions.size ? ok([...state.sessions].join('\n')) : { code: 1, stdout: '', stderr: 'no server' };
+  if (args.includes('list-sessions')) return state.sessions.size ? ok([...state.sessions].map((n) => (state.titles?.[n] ? `${n}\t${state.titles[n]}` : n)).join('\n')) : { code: 1, stdout: '', stderr: 'no server' };
   if (args.includes('new-session')) state.sessions.add(args[args.indexOf('-s') + 1]!);
   if (args.includes('kill-session')) state.sessions.delete(args.at(-1)!.slice(1));
   if (args.includes('rename-session')) { state.sessions.delete(args[args.indexOf('-t') + 1]!.slice(1)); state.sessions.add(args.at(-1)!); }
@@ -85,6 +85,23 @@ describe('agents', () => {
     await expect(agentRename(ID, 'taxes', 'wiki', { runner })).rejects.toThrow('exists already');
     for (const bad of ['Big', 'external', 'coordinator', '-x', '']) await expect(agentRename(ID, 'taxes', bad, { runner }), bad).rejects.toThrow();
     for (const none of ['nope', 'constructor', 'coordinator']) await expect(agentRename(ID, none, 'x', { runner }), none).rejects.toThrow('No agent named');
+  });
+
+  it('reads the title Claude Code gave a session from the terminal title, without its mark', () => {
+    expect(claudeTitle('✳ Налоговый вычет за заявки в Германии')).toBe('Налоговый вычет за заявки в Германии');
+    expect(claudeTitle('⠂ "Fix" the login')).toBe('"Fix" the login');
+    for (const none of ['✳ Claude Code', 'some-host-PC-42', '', undefined, '✳ ']) expect(claudeTitle(none), String(none)).toBeUndefined();
+  });
+
+  it('lists each agent with the title of its session, and keeps the last one while it is stopped', async () => {
+    await agentNew(ID, 'a', { runner });
+    await agentNew(ID, 'b', { runner });
+    state.titles = { a: '✳ Taxes for 2025', b: '✳ Claude Code' };
+    expect((await agentList(ID, { runner })).map((x) => [x.name, x.title])).toEqual([['a', 'Taxes for 2025'], ['b', undefined]]);
+    await agentStop(ID, 'a', { runner });
+    expect((await agentList(ID, { runner }))[0]).toMatchObject({ name: 'a', running: false, title: 'Taxes for 2025' });
+    await agentRename(ID, 'a', 'taxes', { runner });
+    expect((await agentList(ID, { runner }))[0]).toMatchObject({ name: 'taxes', title: 'Taxes for 2025' });
   });
 
   it('takes an agent off the list, stopping it first, and keeps its dialog', async () => {

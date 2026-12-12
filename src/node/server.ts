@@ -6,7 +6,7 @@ import { mkdir, readdir, readFile, rm, stat, unlink, writeFile } from 'node:fs/p
 import { extname, join } from 'node:path';
 import { agentList, agentNew, agentRemove, agentRename, agentStart, agentStop, playwrightEnabled, setPlaywright } from '../box/agents.js';
 import { boxDown, boxUp } from '../box/box.js';
-import { externalRunning, externalStart, externalStop } from '../box/external.js';
+import { externalRunning, externalStart, externalStop, externalTitle } from '../box/external.js';
 import { MAX_FILE_BODY, saveUpload } from '../box/files.js';
 import { chromeProfile, hostBrowserEnabled, hostBrowserToken, setHostBrowser, setHostBrowserToken } from '../box/host-browser.js';
 import { saveBox } from '../box/save.js';
@@ -80,6 +80,7 @@ async function projects() {
   return Promise.all((await projectList()).map(async (p) => ({
     ...p,
     external: await externalRunning(p.projectId).catch(() => false),
+    externalTitle: await externalTitle(p.projectId).catch(() => undefined),
     hostBrowser: await hostBrowserEnabled(p.projectId).catch(() => false),
     playwright: await playwrightEnabled(p.projectId).catch(() => true),
     agents: await agentList(p.projectId).catch(() => []),

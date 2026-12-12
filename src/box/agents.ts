@@ -56,10 +56,26 @@ async function mcpWithoutPlaywright(projectId: string, runner: Runner): Promise<
   return JSON.stringify({ mcpServers: Object.fromEntries(Object.entries(servers).filter(([, v]) => !/playwright/i.test(JSON.stringify([v.command, v.args])))) });
 }
 
-async function running(projectId: string, runner: Runner): Promise<Set<string>> {
-  const r = await runner('docker', tmux(projectId, ['list-sessions', '-F', '#{session_name}']), { allowFailure: true });
-  return new Set(r.code === 0 ? r.stdout.split('\n').filter(Boolean) : []);
+// Claude Code shows the title it made for its session as the terminal's title, after a mark of its state ("✳ " while
+// it waits), and tmux keeps it as the pane's title. One without the mark, or Claude Code's own name, is no title.
+export function claudeTitle(raw: string | undefined): string | undefined {
+  const title = /^[^\p{L}\p{N}\s]+\s+(.+)$/u.exec(raw?.trim() ?? '')?.[1]?.trim().slice(0, 200);
+  return title && title !== 'Claude Code' ? title : undefined;
 }
+
+/** Each line of `<name>\t<pane title>` as the name and the title Claude Code gave its session. */
+export const titledSessions = (lines: string) => new Map(lines.split('\n').filter(Boolean).map((l): [string, string | undefined] => {
+  const tab = l.indexOf('\t');
+  return tab < 0 ? [l, undefined] : [l.slice(0, tab), claudeTitle(l.slice(tab + 1))];
+}));
+export const SESSIONS_FORMAT = '#{session_name}\t#{pane_title}';
+
+async function running(projectId: string, runner: Runner): Promise<Map<string, string | undefined>> {
+  const r = await runner('docker', tmux(projectId, ['list-sessions', '-F', SESSIONS_FORMAT]), { allowFailure: true });
+  return r.code === 0 ? titledSessions(r.stdout) : new Map();
+}
+// The last title of each agent's session, for when it does not run; this node's memory is enough for that.
+const lastTitles = new Map<string, string>();
 
 export async function agentStart(projectId: string, name: string, o: AgentDeps = {}) {
   const runner = o.runner ?? run;
@@ -96,12 +112,19 @@ export async function agentNew(projectId: string, name: string | undefined, o: A
   return agentStart(projectId, chosen, o);
 }
 
-export async function agentList(projectId: string, o: AgentDeps = {}) {
+type Listed = { name: string; running: boolean; cwd: string; created: string; title?: string; team?: true };
+
+export async function agentList(projectId: string, o: AgentDeps = {}): Promise<Listed[]> {
   const runner = o.runner ?? run;
   const box = !!(await boxState(projectId, runner))?.running;
-  const up = box ? await running(projectId, runner) : new Set<string>();
-  const own: { name: string; running: boolean; cwd: string; created: string; team?: true }[] =
-    Object.entries((await load(projectId)).agents).map(([name, a]) => ({ name, running: up.has(name), cwd: a.cwd, created: a.created }));
+  const up = box ? await running(projectId, runner) : new Map<string, string | undefined>();
+  const own: Listed[] =
+    Object.entries((await load(projectId)).agents).map(([name, a]) => {
+      const now = up.get(name);
+      if (now) lastTitles.set(a.session, now);
+      const title = now ?? lastTitles.get(a.session);
+      return { name, running: up.has(name), cwd: a.cwd, created: a.created, ...(title ? { title } : {}) };
+    });
   if (!(await teamOn(projectId))) return own;
   const live = box && await teamRunning(projectId, runner);
   return [...[COORDINATOR, WORKERS].map((name) => ({ name, running: live, cwd: '', created: '', team: true as const })), ...own];

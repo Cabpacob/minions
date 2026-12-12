@@ -3,10 +3,14 @@ import { FitAddon } from '@xterm/addon-fit';
 import { Terminal } from '@xterm/xterm';
 import { copied } from './osc52.js';
 
-interface Agent { name: string; running: boolean; cwd: string; /** The coordinator of the minions team, or the log of its workers. */ team?: boolean }
+interface Agent {
+  name: string; running: boolean; cwd: string; /** The coordinator of the minions team, or the log of its workers. */ team?: boolean;
+  /** The title Claude Code gave the agent's session: what it works on. */
+  title?: string;
+}
 interface Project {
   projectId: string; name: string; path: string; box: 'running' | 'stopped' | 'down' | 'none' | 'unreachable';
-  lastSync: string | null; syncError: string | null; external: boolean; agents: Agent[]; data: boolean;
+  lastSync: string | null; syncError: string | null; external: boolean; externalTitle?: string; agents: Agent[]; data: boolean;
   /** Set for a project of another machine: that machine's fingerprint and name. */
   peer?: string; machine?: string;
   /** The main repository is public: nothing reaches it until the owner publishes. */
@@ -82,8 +86,8 @@ function renameAgent(p: Project, name: string): void {
   });
 }
 
-function agentRow(p: Project, name: string, running: boolean, where: string, stop: (() => Promise<unknown>) | null, remove?: () => Promise<unknown>): HTMLElement {
-  const open = el('button', { class: 'agent', title: `Open the terminal of ${name}`, onclick: () => openTab(p, name) },
+function agentRow(p: Project, name: string, title: string | undefined, running: boolean, where: string, stop: (() => Promise<unknown>) | null, remove?: () => Promise<unknown>): HTMLElement {
+  const open = el('button', { class: 'agent', title: `Open the terminal of ${name}${title ? `\n${title}` : ''}`, onclick: () => openTab(p, name) },
     el('span', { class: `lamp${running ? ' on' : ''}` }), el('span', { class: 'name' }, name), el('span', { class: 'where' }, where));
   const row = el('div', { class: 'row' }, open);
   if (remove) row.append(el('button', { class: 'stop', title: `Give ${name} another name`, onclick: () => renameAgent(p, name) }, 'rename'));
@@ -96,7 +100,8 @@ function agentRow(p: Project, name: string, running: boolean, where: string, sto
       void act(`${keyOf(p)}/${name}`, remove);
     } }, 'remove'));
   }
-  return row;
+  // The title of its session is on a line of its own, under the buttons too: it is often long.
+  return title ? el('div', {}, row, el('button', { class: 'topic', title, onclick: () => openTab(p, name) }, title)) : row;
 }
 
 function projectBlock(p: Project): HTMLElement {
@@ -124,7 +129,7 @@ function projectBlock(p: Project): HTMLElement {
     for (const a of p.agents) {
       // The team is stopped through its coordinator, and neither of its two entries is taken off the list here.
       const stop = a.team && a.name !== 'coordinator' ? null : () => call('POST', `${at(p)}/agents/${part(a.name)}/stop`);
-      inside.append(agentRow(p, a.name, a.running, a.team ? (a.name === 'coordinator' ? 'team' : 'team, log only') : '', stop, a.team ? undefined : () => call('POST', `${at(p)}/agents/${part(a.name)}/remove`)));
+      inside.append(agentRow(p, a.name, a.title, a.running, a.team ? (a.name === 'coordinator' ? 'team' : 'team, log only') : '', stop, a.team ? undefined : () => call('POST', `${at(p)}/agents/${part(a.name)}/remove`)));
     }
     inside.append(el('button', { class: 'agent new-agent', disabled: working, onclick: () => act(id, async () => { const r = await call<{ name: string }>('POST', `${at(p)}/agents`, {}); openTab(p, r.name); }) }, '+ New agent'));
   } else {
@@ -133,9 +138,14 @@ function projectBlock(p: Project): HTMLElement {
   const state = working ? 'working…' : up ? 'box runs' : p.box === 'stopped' ? 'box stopped' : 'box is down';
   return el('section', { class: `project${working ? ' busy' : ''}` },
     el('h2', {}, el('span', { title: p.path }, p.name), sync),
-    el('div', { class: 'external' }, agentRow(p, 'external', p.external, p.machine ? `on ${p.machine}` : 'on this machine', () => call('POST', `${at(p)}/external/stop`))),
+    el('div', { class: 'external' }, agentRow(p, 'external', p.externalTitle, p.external, p.machine ? `on ${p.machine}` : 'on this machine', () => call('POST', `${at(p)}/external/stop`))),
     el('div', { class: 'tether' }),
     el('div', { class: `box ${p.box}` }, el('header', {}, el('span', { class: 'state' }, state), controls), inside));
+}
+
+function titleOf(t: Tab): string | undefined {
+  const p = listing.projects.find((x) => keyOf(x) === `${t.peer ?? 'here'}/${t.projectId}`);
+  return t.agent === 'external' ? p?.externalTitle : p?.agents.find((a) => a.name === t.agent)?.title;
 }
 
 function render(): void {
@@ -143,7 +153,7 @@ function render(): void {
   list.replaceChildren(...(listing.projects.length ? listing.projects.map(projectBlock)
     : [el('p', { class: 'quiet' }, 'No projects on this machine yet. Create one, or add a folder or a GitHub repository.')]));
   $('tabs').replaceChildren(...tabs.map((t) => el('div', { class: `tab${t === active ? ' active' : ''}` },
-    el('button', { onclick: () => show(t) }, t.title), el('button', { class: 'close', title: 'Close this terminal (the agent keeps running)', onclick: () => closeTab(t) }, '×'))),
+    el('button', { onclick: () => show(t), title: titleOf(t) ?? '' }, t.title), el('button', { class: 'close', title: 'Close this terminal (the agent keeps running)', onclick: () => closeTab(t) }, '×'))),
   ...(active ? [el('button', { class: 'attach', title: `Give files to ${active.agent}: their paths are pasted into its dialog. Ctrl+V and dropping files on the terminal do the same.`, onclick: () => $('pick').click() }, 'Attach…')] : []));
   $('empty').style.display = tabs.length ? 'none' : '';
   $('machines').textContent = listing.waiting ? `Machines (${listing.waiting} waiting)` : 'Machines';
