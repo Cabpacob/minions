@@ -170,6 +170,20 @@ describe('the node', () => {
     expect((await post(`chrome/${PROJECT}/x`, { on: true }, cookie)).status).toBe(404);
   });
 
+  it('takes a file for an agent as base64 in JSON, larger than other requests may be', async () => {
+    const cookie = await signIn();
+    const repo = join(home, 'app');
+    mkdirSync(join(repo, '.git'), { recursive: true });
+    await saveRegistry({ version: 1, projects: { [PROJECT]: { gitCommonDir: join(repo, '.git'), repoPath: repo, visibility: 'private' } } });
+    const data = Buffer.alloc(200_000, 7);
+    const res = await fetch(`${base}/api/projects/${PROJECT}/agents/external/files`, { method: 'POST', headers: { ...origin, cookie, 'content-type': 'application/json' }, body: JSON.stringify({ name: 'big.bin', data: data.toString('base64') }) });
+    const path = ((await res.json()) as { data: { path: string } }).data.path;
+    expect(path.startsWith(join(repo, '.git', 'minions-uploads'))).toBe(true);
+    expect(readFileSync(path)).toEqual(data);
+    // Other requests keep their limit.
+    expect((await fetch(`${base}/api/projects/${PROJECT}/agents`, { method: 'POST', headers: { ...origin, cookie, 'content-type': 'application/json' }, body: JSON.stringify({ name: 'x'.repeat(100_000) }) })).status).toBe(412);
+  });
+
   it('gives a sign-in code to one of two browsers that send it at the same moment', async () => {
     const code = await newLoginCode();
     const login = () => fetch(`${base}/api/login`, { method: 'POST', headers: { ...origin, 'content-type': 'application/json' }, body: JSON.stringify({ code }) });

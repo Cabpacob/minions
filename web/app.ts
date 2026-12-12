@@ -126,7 +126,8 @@ function render(): void {
   list.replaceChildren(...(listing.projects.length ? listing.projects.map(projectBlock)
     : [el('p', { class: 'quiet' }, 'No projects on this machine yet. Create one, or add a folder or a GitHub repository.')]));
   $('tabs').replaceChildren(...tabs.map((t) => el('div', { class: `tab${t === active ? ' active' : ''}` },
-    el('button', { onclick: () => show(t) }, t.title), el('button', { class: 'close', title: 'Close this terminal (the agent keeps running)', onclick: () => closeTab(t) }, '×'))));
+    el('button', { onclick: () => show(t) }, t.title), el('button', { class: 'close', title: 'Close this terminal (the agent keeps running)', onclick: () => closeTab(t) }, '×'))),
+  ...(active ? [el('button', { class: 'attach', title: `Give files to ${active.agent}: their paths are pasted into its dialog. Ctrl+V and dropping files on the terminal do the same.`, onclick: () => $('pick').click() }, 'Attach…')] : []));
   $('empty').style.display = tabs.length ? 'none' : '';
   $('machines').textContent = listing.waiting ? `Machines (${listing.waiting} waiting)` : 'Machines';
 }
@@ -173,6 +174,30 @@ async function copy(t: Tab, text: string, onlyOffer = false): Promise<void> {
 
 const COPY_AFTER_TOUCH_MS = 5000;
 
+const MAX_FILE_MB = 25;
+const tabAt = (t: Tab) => (t.peer ? `peers/${part(t.peer)}/projects/${part(t.projectId)}` : `projects/${part(t.projectId)}`);
+const base64Of = (file: File) => new Promise<string>((resolve, reject) => {
+  const r = new FileReader();
+  r.onload = () => resolve(String(r.result).slice(String(r.result).indexOf(',') + 1));
+  r.onerror = () => reject(r.error ?? new Error(`Cannot read ${file.name}.`));
+  r.readAsDataURL(file);
+});
+
+// Files for an agent: each goes to where the agent can read it, and its path is pasted into the dialog. Claude Code
+// takes the path of an image as that image.
+async function attach(t: Tab, files: File[]): Promise<void> {
+  const paths: string[] = [];
+  for (const f of files) {
+    if (f.size > MAX_FILE_MB * 1024 * 1024) { notice(`${f.name} is larger than ${MAX_FILE_MB} MB.`); continue; }
+    notice(`Sending ${f.name || 'the pasted image'}…`);
+    try {
+      paths.push((await call<{ path: string }>('POST', `${tabAt(t)}/agents/${part(t.agent)}/files`, { name: f.name || 'pasted.png', data: await base64Of(f) })).path);
+      notice();
+    } catch (e) { notice((e as Error).message); }
+  }
+  if (paths.length && tabs.includes(t)) { t.term.paste(`${paths.join(' ')} `); t.term.focus(); }
+}
+
 function openTab(p: Project, agent: string): void {
   const key = `${keyOf(p)}/${agent}`;
   const existing = tabs.find((t) => t.key === key);
@@ -197,6 +222,23 @@ function openTab(p: Project, agent: string): void {
       if (type === 'mouseup' && term.hasSelection()) void copy(t, term.getSelection());
     }, true);
   }
+  // A paste with files or an image, and files dropped here, are sent to the agent; a paste of text stays the terminal's.
+  pane.addEventListener('paste', (e) => {
+    const files = [...(e.clipboardData?.files ?? [])];
+    if (!files.length) return;
+    e.preventDefault();
+    e.stopPropagation();
+    void attach(t, files);
+  }, true);
+  const carriesFiles = (e: DragEvent) => !!e.dataTransfer?.types.includes('Files');
+  pane.addEventListener('dragover', (e) => { if (!carriesFiles(e)) return; e.preventDefault(); e.dataTransfer!.dropEffect = 'copy'; pane.classList.add('drop'); });
+  pane.addEventListener('dragleave', () => pane.classList.remove('drop'));
+  pane.addEventListener('drop', (e) => {
+    pane.classList.remove('drop');
+    if (!carriesFiles(e)) return;
+    e.preventDefault();
+    void attach(t, [...e.dataTransfer!.files]);
+  });
   // tmux hands the terminal what was copied in it (OSC 52): a selection made with the mouse in Claude Code or in
   // tmux's copy mode. A request to read the clipboard comes the same way and is never answered.
   term.parser.registerOscHandler(52, (payload) => {
@@ -210,6 +252,8 @@ function openTab(p: Project, agent: string): void {
       if (e.shiftKey) { e.preventDefault(); if (e.type === 'keydown' && term.hasSelection()) void copy(t, term.getSelection()); }
       return false;
     }
+    // Ctrl+V is the browser's paste, which carries files and images too; ^V would ask a clipboard the box does not have.
+    if (e.ctrlKey && !e.altKey && !e.metaKey && e.code === 'KeyV') return false;
     // Shift+Enter is a new line in Claude Code, not "send": pass it on as Alt+Enter, which every terminal can say.
     if (e.key !== 'Enter' || !e.shiftKey) return true;
     if (e.type === 'keydown') send(t, { type: 'input', data: '\x1b\r' });
@@ -453,6 +497,8 @@ async function start(): Promise<void> {
   $('new-project').onclick = () => projectDialog('new');
   $('add-project').onclick = () => projectDialog('add');
   $('machines').onclick = () => { void machinesDialog().catch((e: Error) => notice(e.message)); };
+  const pick = $<HTMLInputElement>('pick');
+  pick.onchange = () => { const files = [...(pick.files ?? [])]; pick.value = ''; if (active && files.length) void attach(active, files); };
   addEventListener('resize', () => active?.fit.fit());
   await refresh();
   setInterval(() => { if (!document.hidden && !busy.size) void refresh(); }, 5000);

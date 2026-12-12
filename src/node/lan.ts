@@ -6,13 +6,14 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import type { TLSSocket } from 'node:tls';
 import type { ClientOptions, WebSocket, WebSocketServer } from 'ws';
+import { MAX_FILE_BODY } from '../box/files.js';
 import { MinionsError } from '../core/errors.js';
 import { certPem, fingerprintOf, hostPort, identity, lanDir, LAN_PORT, loadConfig, loadPeers, Pairing, peerFetch, saveConfig, savePeers, tlsTo, type Peer } from './peers.js';
 
 type Api = (method: string, path: string[], req: IncomingMessage) => Promise<unknown>;
 export interface LanDeps {
   api: Api;
-  body: (req: IncomingMessage) => Promise<Record<string, unknown>>;
+  body: (req: IncomingMessage, max?: number) => Promise<Record<string, unknown>>;
   respond: (res: ServerResponse, run: () => Promise<unknown>) => Promise<void>;
   /** Attaches an accepted WebSocket to the terminal the query names, on this machine. */
   terminal: (ws: WebSocket, query: URLSearchParams) => void;
@@ -132,7 +133,8 @@ export async function startLan(deps: LanDeps): Promise<Lan> {
     const [root, a, b, c, d] = path;
     if (root === 'peers') {
       if (b !== 'projects' || !UUID.test(c ?? '')) throw new MinionsError('NOT_FOUND', 'No such address.');
-      return ask(await peer(a), method, `/api/${path.slice(2).join('/')}${new URL(req.url ?? '/', 'http://node').search}`, method === 'GET' ? undefined : await deps.body(req), 30 * 60_000);
+      const body = method === 'GET' ? undefined : await deps.body(req, path.at(-1) === 'files' ? MAX_FILE_BODY : undefined);
+      return ask(await peer(a), method, `/api/${path.slice(2).join('/')}${new URL(req.url ?? '/', 'http://node').search}`, body, 30 * 60_000);
     }
     if (method === 'GET' && !a) {
       const peers = await loadPeers(dir);

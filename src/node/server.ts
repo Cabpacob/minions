@@ -7,6 +7,7 @@ import { extname, join } from 'node:path';
 import { agentList, agentNew, agentRemove, agentStart, agentStop } from '../box/agents.js';
 import { boxDown, boxUp } from '../box/box.js';
 import { externalRunning, externalStart, externalStop } from '../box/external.js';
+import { MAX_FILE_BODY, saveUpload } from '../box/files.js';
 import { chromeProfile, hostBrowserEnabled, hostBrowserToken, setHostBrowser, setHostBrowserToken } from '../box/host-browser.js';
 import { saveBox } from '../box/save.js';
 import { MinionsError } from '../core/errors.js';
@@ -54,11 +55,11 @@ async function takeLoginCode(code: unknown): Promise<boolean> {
 
 const cookieOf = (req: IncomingMessage) => /(?:^|;\s*)minions_session=([A-Za-z0-9_-]+)/.exec(req.headers.cookie ?? '')?.[1];
 
-async function body(req: IncomingMessage): Promise<Record<string, unknown>> {
+async function body(req: IncomingMessage, max = 65536): Promise<Record<string, unknown>> {
   let text = '';
   for await (const chunk of req) {
     text += chunk;
-    if (text.length > 65536) throw new MinionsError('PRECONDITION', 'The request is too large.');
+    if (text.length > max) throw new MinionsError('PRECONDITION', 'The request is too large.');
   }
   if (!text) return {};
   try { return JSON.parse(text) as Record<string, unknown>; } catch { throw new MinionsError('INVALID_CONFIG', 'The request is not JSON.'); }
@@ -150,6 +151,10 @@ async function api(method: string, path: string[], req: IncomingMessage): Promis
   if (what === 'agents' && name && verb === 'start') return agentStart(id, name);
   if (what === 'agents' && name && verb === 'stop') return agentStop(id, name);
   if (what === 'agents' && name && verb === 'remove') return agentRemove(id, name);
+  if (what === 'agents' && name && verb === 'files') {
+    const b = await body(req, MAX_FILE_BODY);
+    return saveUpload(id, repoPath, name, String(b.name ?? ''), Buffer.from(String(b.data ?? ''), 'base64'));
+  }
   throw new MinionsError('NOT_FOUND', 'No such address.');
 }
 

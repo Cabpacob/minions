@@ -66,6 +66,9 @@ main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 #tabs .tab button { border: 0; padding: 0.45rem 0.4rem 0.45rem 0.8rem; }
 #tabs .tab .close { padding: 0.45rem 0.6rem 0.45rem 0.2rem; color: var(--haze); }
 #tabs .tab .close:hover { color: var(--chalk); }
+#tabs .attach { margin-left: auto; border: 0; border-left: 1px solid var(--rivet); padding: 0.45rem 0.8rem; color: var(--haze); white-space: nowrap; }
+#tabs .attach:hover { color: var(--chalk); }
+.terminal-pane.drop { outline: 2px dashed var(--lamp); outline-offset: -4px; }
 #stage { flex: 1; position: relative; min-height: 0; }
 #empty { position: absolute; inset: 0; display: flex; flex-direction: column; justify-content: center; padding: 0 12%; max-width: 46rem; }
 #empty p { margin: 0 0 0.6rem; }
