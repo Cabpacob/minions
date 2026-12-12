@@ -1,4 +1,6 @@
-# Web client: copying, files and agent controls (plan)
+# Web client: copying, files and agent controls (design)
+
+Status: **built.** Live check: `scripts/check-web-client.sh`, 14 of 14 (2026-12-25).
 
 Owner request of 2026-12-12: (1) text in an agent's terminal cannot be selected and copied; (2) files and screenshots
 cannot be given to an agent; (3) the page lacks controls: Playwright on and off per project, renaming agents (they
@@ -44,7 +46,7 @@ ends the same way. The page ignores OSC 52, so nothing reaches the clipboard. No
   `rename` button on the agent's row.
 - **Session title.** Claude Code puts the title it makes into the terminal title (`✳ <title>`, a spinner while it
   works) and tmux keeps it as `#{pane_title}`. The agent list reads it together with the session names (the same one
-  `docker exec`), drops the mark and Claude Code's default `Claude Code`, and keeps the last title in `agents.json`
+  `docker exec`), drops the mark and Claude Code's default `Claude Code`, and keeps the last title in the node's memory
   for an agent that stopped. The same for the external agent from its tmux on the host. The page shows the title under
   the agent's name and in the tab's tooltip.
 
@@ -55,4 +57,4 @@ Steps: this plan; copying; files; Playwright switch; renaming; titles. Then a li
 the owner's running one) where time allows. Nothing is pushed, and the owner's node is not rebuilt or restarted
 without the owner's word.
 
-Not in this step: a `minions agent rename` command for the CLI, and files for the team's coordinator.
+Not in this step: a `minions agent rename` command for the CLI.
