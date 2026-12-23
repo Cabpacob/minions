@@ -143,6 +143,12 @@ the node, the external agent and Docker.
   session name, so there is never a second one), internal ones inside the box.
 - The node bridges a WebSocket to `tmux attach` (or `docker exec -it … tmux attach`) through a pseudo-terminal
   (node-pty); the browser renders it with xterm.js.
+- What is copied in a terminal goes to the clipboard of the browser. tmux hands it to the terminal as an escape
+  sequence (OSC 52): what was selected in its copy mode, and what `tmux load-buffer -w` loads, which is how Claude
+  Code copies what the mouse selected in it. The page puts that text on the clipboard. A browser that lets a page
+  write there only shortly after a click or a key (Firefox, Safari) may refuse: the terminal then shows a bar
+  whose button copies. The same sequence can ask for the clipboard's content instead; the page never answers, so
+  nothing in a box reads what the owner copied.
 - The node serves the UI on 127.0.0.1 only.
 
 ## Host browser
@@ -455,6 +461,19 @@ Done:
   project, with the approval of a public project's first files; for a project of this machine a switch for the
   owner's Chrome, whose dialog also says which Chrome profile has the extension and takes its token (see "Host
   browser").
+- **4.4 Done: what is copied in a terminal reaches the browser's clipboard.** Found 2026-12-23: text selected with
+  the mouse in an agent's terminal could not be pasted anywhere. Claude Code in its fullscreen mode takes the mouse
+  and copies a selection with `tmux load-buffer -w`; tmux hands that text to the terminal (OSC 52), as it does for
+  a selection in its own copy mode, and xterm.js leaves the sequence to the page, which dropped it. Now the page
+  puts the text on the clipboard, offers it with a button where the browser refuses, and does not answer a request
+  to read the clipboard (see "Terminals and the web UI"). The clipboard addon of xterm.js would not do (0.2.0): it
+  writes only when the sequence names the clipboard `c`, and tmux names none; and it answers a request to read.
+  *Result (2026-12-23):* `test/web/osc52.test.ts`, and four new criteria of `scripts/check-ui.sh` (22 of 22, in
+  the Chrome of the machine with `PLAYWRIGHT_CHANNEL=chrome`): what `tmux load-buffer -w` loads in the box is on
+  the clipboard of the page; when the browser refuses, the bar shows and its button copies; a later copy takes the
+  bar away; after `tmux refresh-client -l` the page sends nothing back and the clipboard is as it was. The page
+  before the change fails the first of them, and each of four deliberate breaks of the new code fails at least
+  one. Not checked by a script: the mouse in Claude Code itself.
 
 *Check:* `test/node/` (sign-in codes, Host, origin, cookie, the terminal upgrade, the sync loop),
 `scripts/check-node.sh` live and `scripts/check-ui.sh` in headless Chromium (needs Playwright, which is no

@@ -1,6 +1,7 @@
 // The web UI of a minions node: projects and their agents on the left, their terminals on the right.
 import { FitAddon } from '@xterm/addon-fit';
 import { Terminal } from '@xterm/xterm';
+import { copied } from './osc52.js';
 
 interface Agent { name: string; running: boolean; cwd: string; /** The coordinator of the minions team, or the log of its workers. */ team?: boolean }
 interface Project {
@@ -151,6 +152,25 @@ function connect(t: Tab): void {
 
 const send = (t: Tab, message: object) => { if (t.ws?.readyState === WebSocket.OPEN) t.ws.send(JSON.stringify(message)); };
 
+// Whether the text is on the clipboard now. A page that the browser does not count as secure has no clipboard at all.
+const toClipboard = async (text: string) => { try { await navigator.clipboard.writeText(text); return true; } catch { return false; } };
+
+// Text copied in the terminal goes to the clipboard of the browser. The browser decides whether a page may write
+// there unasked: Chrome lets it while the page has the focus, Firefox and Safari only shortly after a click or a
+// key. Where it refuses, the terminal shows a bar whose button copies: a click is what the browser waits for. There
+// is one clipboard, so a later copy in any terminal takes the place of what an earlier one offers.
+async function copy(t: Tab, text: string): Promise<void> {
+  const forget = () => { for (const old of document.querySelectorAll('.offer')) old.remove(); };
+  forget();
+  if (await toClipboard(text)) return;
+  forget();
+  const say = el('span', {}, `Copied in the terminal: ${text.length} character${text.length === 1 ? '' : 's'}. The browser lets this page put them on the clipboard only at a click.`);
+  const bar = el('div', { class: 'offer' }, say,
+    el('button', { onclick: () => { void toClipboard(text).then((done) => { if (done) bar.remove(); else say.textContent = 'The browser refused to copy this, even at a click. Check that it lets this page use the clipboard.'; t.term.focus(); }); } }, 'Copy'),
+    el('button', { onclick: () => { bar.remove(); t.term.focus(); } }, 'Dismiss'));
+  t.pane.append(bar);
+}
+
 function openTab(p: Project, agent: string): void {
   const key = `${keyOf(p)}/${agent}`;
   const existing = tabs.find((t) => t.key === key);
@@ -164,6 +184,13 @@ function openTab(p: Project, agent: string): void {
   const t: Tab = { key, projectId: p.projectId, peer: p.peer, agent, title: `${p.name} / ${agent}`, pane, term, fit, ws: null };
   term.onData((data) => send(t, { type: 'input', data }));
   term.onResize(({ cols, rows }) => send(t, { type: 'resize', cols, rows }));
+  // tmux hands the terminal what was copied in it (OSC 52): a selection made with the mouse in Claude Code or in
+  // tmux's copy mode. A request to read the clipboard comes the same way and is never answered.
+  term.parser.registerOscHandler(52, (payload) => {
+    const text = copied(payload);
+    if (text !== null) void copy(t, text);
+    return true;
+  });
   // Shift+Enter is a new line in Claude Code, not "send": pass it on as Alt+Enter, which every terminal can say.
   term.attachCustomKeyEventHandler((e) => {
     if (e.key !== 'Enter' || !e.shiftKey) return true;

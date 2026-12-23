@@ -5,7 +5,8 @@
 #
 #   PLAYWRIGHT_DIR=<a folder with node_modules/playwright> scripts/check-ui.sh
 #
-# (in such a folder: `npm install playwright && npx playwright install chromium`).
+# (in such a folder: `npm install playwright && npx playwright install chromium`). With PLAYWRIGHT_CHANNEL=chrome
+# the Chrome installed on this machine is used in place of that Chromium, with a profile of its own.
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -49,4 +50,4 @@ laptop node start --port "$LAPTOP_UI" > "$TMP/laptop.log" 2>&1 &
 LAPTOP_PID=$!
 for _ in $(seq 1 50); do curl -s -o /dev/null "http://127.0.0.1:$DESK_UI/" && curl -s -o /dev/null "http://127.0.0.1:$LAPTOP_UI/" && break; sleep 0.2; done
 
-DESK_URL="$(link desk)" DESK_URL_2="$(link desk)" LAPTOP_URL="$(link laptop)" node "$ROOT/scripts/check-ui.mjs"
+BOX="$NAME" DESK_URL="$(link desk)" DESK_URL_2="$(link desk)" LAPTOP_URL="$(link laptop)" node "$ROOT/scripts/check-ui.mjs"

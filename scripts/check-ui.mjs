@@ -1,18 +1,24 @@
 // The browser part of scripts/check-ui.sh: drives the web UI of two nodes in headless Chromium and prints PASS or
-// FAIL per criterion. Reads the two sign-in links and the project's name from the environment.
+// FAIL per criterion. Reads the two sign-in links, the project's name and the name of its box from the environment.
+import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 
 const require = createRequire(`${process.env.PLAYWRIGHT_DIR ?? process.cwd()}/`);
 const { chromium } = require('playwright');
-const { DESK_URL, LAPTOP_URL, DESK_LAN, PROJECT } = process.env;
+const { DESK_URL, LAPTOP_URL, DESK_LAN, PROJECT, BOX } = process.env;
 
 let failed = false;
 const check = async (name, fn) => {
   try { if ((await fn()) === false) throw new Error('not so'); console.log(`PASS  ${name}`); } catch (e) { failed = true; console.log(`FAIL  ${name} (${String(e.message).split('\n')[0]})`); }
 };
-const browser = await chromium.launch();
-const open = async () => (await browser.newContext({ viewport: { width: 1300, height: 850 } })).newPage();
-const desk = await open(), laptop = await open(), stranger = await open();
+// PLAYWRIGHT_CHANNEL names a browser installed on this machine (`chrome`) to use in place of Playwright's Chromium.
+const browser = await chromium.launch(process.env.PLAYWRIGHT_CHANNEL ? { channel: process.env.PLAYWRIGHT_CHANNEL } : {});
+const open = async (permissions = []) => (await browser.newContext({ viewport: { width: 1300, height: 850 }, permissions })).newPage();
+// The desk's page may read the clipboard, which is how the checks below see what reached it.
+const desk = await open(['clipboard-read', 'clipboard-write']), laptop = await open(), stranger = await open();
+// What the desk's page sends into its terminals.
+const typed = [];
+desk.on('websocket', (ws) => ws.on('framesent', (frame) => typed.push(String(frame.payload))));
 const names = (page) => page.locator('.project h2 span:first-child').allInnerTexts();
 
 await check('a browser without the sign-in link is told how to sign in', async () => {
@@ -30,6 +36,56 @@ await check('"+ New agent" creates an agent and opens its terminal', async () =>
   await desk.waitForFunction(() => (document.querySelector('.terminal-pane.active .xterm-rows')?.textContent ?? '').trim().length > 20, null, { timeout: 30000 });
   return (await desk.locator('.box .agent .name').allInnerTexts()).includes('agent-1');
 });
+
+// Copying: tmux in the box hands the terminal what was copied (OSC 52), as it does for a selection in its copy mode
+// and for `tmux load-buffer -w`, the way Claude Code copies what the mouse selected.
+const tmux = (args, input) => execFileSync('docker', ['exec', '-i', BOX, 'tmux', '-L', 'agents', ...args], { input, encoding: 'utf8' });
+const terminal = () => tmux(['list-clients', '-F', '#{client_name}']).trim().split('\n')[0];
+const clipboard = () => desk.evaluate(() => navigator.clipboard.readText());
+// Asked from here, time after time: waitForFunction takes the promise of a question like this one for a yes.
+const onClipboard = async (text) => {
+  for (let i = 0; i < 50; i++) {
+    if ((await clipboard()) === text) return true;
+    await desk.waitForTimeout(200);
+  }
+  return false;
+};
+await check('what is copied in the box reaches the clipboard of the browser', async () => {
+  await desk.evaluate(() => navigator.clipboard.writeText('what the owner copied before'));
+  tmux(['load-buffer', '-w', '-t', terminal(), '-'], 'copied in the box: naïve «привет» 🙂\n  second line');
+  return onClipboard('copied in the box: naïve «привет» 🙂\n  second line');
+});
+await check('when the browser refuses, the terminal offers the text and its button copies it', async () => {
+  // The browser refuses once, as Firefox does when the last click or key is a while ago.
+  await desk.evaluate(() => {
+    const real = navigator.clipboard.writeText.bind(navigator.clipboard);
+    navigator.clipboard.writeText = () => { navigator.clipboard.writeText = real; return Promise.reject(new DOMException('not now', 'NotAllowedError')); };
+  });
+  tmux(['load-buffer', '-w', '-t', terminal(), '-'], 'copied a second time');
+  const offer = desk.locator('.terminal-pane.active .offer');
+  await offer.waitFor({ timeout: 10000 });
+  const kept = (await clipboard()).startsWith('copied in the box');
+  await offer.getByRole('button', { name: 'Copy' }).click();
+  return kept && (await onClipboard('copied a second time')) && (await offer.count()) === 0;
+});
+await check('a later copy that the browser lets through takes the offer away', async () => {
+  await desk.evaluate(() => {
+    const real = navigator.clipboard.writeText.bind(navigator.clipboard);
+    navigator.clipboard.writeText = () => { navigator.clipboard.writeText = real; return Promise.reject(new DOMException('not now', 'NotAllowedError')); };
+  });
+  tmux(['load-buffer', '-w', '-t', terminal(), '-'], 'copied a third time');
+  await desk.locator('.terminal-pane.active .offer').waitFor({ timeout: 10000 });
+  tmux(['load-buffer', '-w', '-t', terminal(), '-'], 'copied a fourth time');
+  return (await onClipboard('copied a fourth time')) && (await desk.locator('.offer').count()) === 0;
+});
+await check('the box cannot read the clipboard of the browser: the terminal does not answer the request', async () => {
+  await desk.evaluate(() => navigator.clipboard.writeText('what only the owner knows'));
+  const asked = typed.length;
+  tmux(['refresh-client', '-l', '-t', terminal()]);
+  await desk.waitForTimeout(3000);
+  return (await clipboard()) === 'what only the owner knows' && !typed.slice(asked).some((frame) => frame.includes(']52;'));
+});
+
 await check('closing the tab leaves the agent running', async () => {
   await desk.locator('#tabs .tab .close').click();
   await desk.waitForTimeout(6000);
