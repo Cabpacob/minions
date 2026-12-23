@@ -310,17 +310,17 @@ describe('snapshot', () => {
   });
 
   it('takes every answer of the search but a plain no for a find', async () => {
-    const kept = 'internal/tmp/kept.log';
-    put(kept, 'a line that stays\n');
+    put('internal/tmp/kept.log', 'a line that stays\n');
     await save();
     const tip = git('rev-parse', BRANCH).trim();
     expect(await holds(gitDir, tip, ['no-file-holds-this-1234'])).toBe(false);
     expect(await holds(gitDir, tip, ['no-file-holds-this-1234', 'a line that stays'])).toBe(true);
     expect(await holds(gitDir, 'no-such-commit', ['no-file-holds-this-1234'])).toBe(true);
     // git names a stored file that it cannot read, and still ends like a search that found nothing.
-    const sha = git('rev-parse', `${BRANCH}:${kept}`).trim();
-    rmSync(join(gitDir, 'objects', sha.slice(0, 2), sha.slice(2)));
-    expect(await holds(gitDir, tip, ['no-file-holds-this-1234'])).toBe(true);
+    const who = { GIT_AUTHOR_NAME: 'x', GIT_AUTHOR_EMAIL: 'x@x', GIT_COMMITTER_NAME: 'x', GIT_COMMITTER_EMAIL: 'x@x' };
+    const tree = execFileSync('git', ['--git-dir', gitDir, 'mktree', '--missing'], { input: `100644 blob ${'1'.repeat(40)}\tgone.log\n`, encoding: 'utf8' }).trim();
+    const lost = execFileSync('git', ['--git-dir', gitDir, 'commit-tree', tree, '-m', 'a file that is not there'], { encoding: 'utf8', env: { ...process.env, ...who } }).trim();
+    expect(await holds(gitDir, lost, ['no-file-holds-this-1234'])).toBe(true);
   });
 
   it('reads every file again when a token cannot be searched for', async () => {
