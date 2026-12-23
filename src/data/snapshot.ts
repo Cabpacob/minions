@@ -14,7 +14,7 @@ import { run, type Runner } from '../core/exec.js';
 import { atomicWrite, exists, readJsonIfExists } from '../core/fsutil.js';
 import { loadSqlite } from '../runtime/db.js';
 import { knownForms, maskBuffer, PATTERNS } from './mask.js';
-import { harvest, secretKind, template } from './secret-files.js';
+import { harvest, lasting, secretKind, template } from './secret-files.js';
 
 export const MAX_FILE_BYTES = 95 * 1024 * 1024;
 export const EXCLUDE_FILE = 'data-exclude';
@@ -32,8 +32,9 @@ const RACY_MS = 2000;
 const SQLITE_MAGIC = Buffer.from('SQLite format 3\0', 'latin1');
 
 interface Entry { path: string; abs: string; kind: 'file' | 'link' | 'sqlite' | 'whole' | 'structured'; mode: string; size: number; mtimeMs: number; ctimeMs: number; ino: number }
+interface SecretFile { path: string; abs: string; kind: 'whole' | 'structured' }
 type CacheRow = [size: number, mtimeMs: number, ctimeMs: number, ino: number, sha: string];
-interface Cache { fingerprint: string; files: Record<string, CacheRow> }
+interface Cache { fingerprint: string; tokens?: string; files: Record<string, CacheRow> }
 
 export type LeftOut = Record<string, { count: number; paths: string[] }>;
 export interface SnapshotResult {
@@ -41,6 +42,8 @@ export interface SnapshotResult {
   files: number; read: number; masked: number; excluded: number; secretFiles: number; unreadable: number;
   /** Of the files read this time, those saved as they are but for the known values (data-exact). */
   exact: number;
+  /** Whether the files kept from earlier saves were searched for login tokens that are new since then. */
+  searched: boolean;
   leftOut: LeftOut;
 }
 const LEFT_OUT_PATHS = 20;
@@ -92,7 +95,7 @@ export function excluder(rules: readonly string[]) {
 
 async function walk(boxDir: string, excludes: string[]) {
   const entries: Entry[] = [];
-  const secrets: { abs: string; kind: 'whole' | 'structured' }[] = [];
+  const secrets: SecretFile[] = [];
   const oversized: string[] = [];
   const leftOut: LeftOut = {};
   let excluded = 0, unreadable = 0;
@@ -121,7 +124,7 @@ async function walk(boxDir: string, excludes: string[]) {
       if (secret === 'unread') { leave('SSH and GPG keys', path); continue; }
       if (!st.isFile() && (secret || !st.isSymbolicLink())) { leave('not a regular file', path); continue; }
       if (st.size > MAX_FILE_BYTES) { oversized.push(path); continue; }
-      if (secret) secrets.push({ abs, kind: secret });
+      if (secret) secrets.push({ path, abs, kind: secret });
       const mode = st.isSymbolicLink() ? '120000' : st.mode & 0o100 ? '100755' : '100644';
       here.push({ path, abs, kind: secret ?? (st.isSymbolicLink() ? 'link' : 'file'), mode, size: st.size, mtimeMs: st.mtimeMs, ctimeMs: st.ctimeMs, ino: st.ino });
     }
@@ -175,22 +178,44 @@ async function sqliteCopy(abs: string, boxReal: string): Promise<Buffer | null> 
 const fiPath = (p: string) => (p.startsWith('"') || p.includes('\n')
   ? `"${p.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\n/g, '\\n')}"` : p);
 
-async function knownValues(secrets: { abs: string; kind: 'whole' | 'structured' }[], boxReal: string, extra: readonly string[]): Promise<string[]> {
-  const values = new Set(extra);
+interface Known { all: string[]; lasting: string[]; renewed: string[] }
+
+// The values to mask: those of the box's secret files and those the caller brings. `renewed` are the tokens of
+// Claude Code's own login (secret-files.ts) that nothing else holds: no other key, no other file, not the caller.
+// `lasting` are all the others.
+async function knownValues(secrets: SecretFile[], boxReal: string, extra: readonly string[]): Promise<Known> {
+  const all = new Set(extra);
+  const stay = new Set(extra);
   for (const s of secrets) {
     const buf = await readInside(s.abs, boxReal);
-    if (buf) for (const v of harvest(buf.toString('utf8'), s.kind)) values.add(v);
+    if (!buf) continue;
+    const text = buf.toString('utf8');
+    for (const v of harvest(text, s.kind)) all.add(v);
+    for (const v of harvest(lasting(text, s.path), s.kind)) stay.add(v);
   }
-  return [...values];
+  return { all: [...all], lasting: [...stay], renewed: [...all].filter((v) => !stay.has(v)) };
+}
+
+/**
+ * Whether a file of the commit holds one of the forms. git searches, byte by byte (the C locale), and the forms go
+ * to it on standard input, never on a command line. Whatever is not a plain "no" counts as "yes": a form that
+ * cannot be put on a line of its own, a search that failed, a stored file that git could not read (it says so and
+ * still answers "no").
+ */
+export async function holds(gitDir: string, commit: string, forms: readonly string[]): Promise<boolean> {
+  if (forms.some((f) => /[^\x20-\x7e]/.test(f))) return true;
+  const found = await run('git', ['--git-dir', gitDir, 'grep', '-a', '-q', '-F', '-f', '-', commit],
+    { input: forms.map((f) => `${f}\n`).join(''), env: { ...process.env, LC_ALL: 'C' }, allowFailure: true });
+  return found.code !== 1 || found.stderr.trim() !== '';
 }
 
 export async function boxSecrets(boxDir: string): Promise<string[]> {
   const boxReal = await realpath(boxDir).catch(() => null);
   if (!boxReal) return [];
-  return knownValues((await walk(boxReal, await readExcludes(boxReal))).secrets, boxReal, []);
+  return (await knownValues((await walk(boxReal, await readExcludes(boxReal))).secrets, boxReal, [])).all;
 }
 
-export async function snapshot(o: { boxDir: string; gitDir: string; known?: readonly string[]; now?: () => Date }): Promise<SnapshotResult> {
+export async function snapshot(o: { boxDir: string; gitDir: string; known?: readonly string[]; now?: () => Date }, readAll = false): Promise<SnapshotResult> {
   const now = o.now ?? (() => new Date());
   const started = now().getTime();
   const boxReal = await realpath(o.boxDir).catch(() => {
@@ -201,16 +226,29 @@ export async function snapshot(o: { boxDir: string; gitDir: string; known?: read
     throw new MinionsError('PRECONDITION', `The data sync stopped: ${tree.oversized.length} file(s) over 95 MB (GitHub refuses 100 MB).`,
       `Remove them, or add a glob for each to ${join(o.boxDir, EXCLUDE_FILE)} (one per line).`, { files: tree.oversized });
   }
-  const forms = knownForms(await knownValues(tree.secrets, boxReal, o.known ?? []));
+  const known = await knownValues(tree.secrets, boxReal, o.known ?? []);
+  const forms = knownForms(known.all);
   const exact = await globsOf(join(boxReal, EXACT_FILE));
   const isExact = (path: string) => exact.some((g) => globToRegExp(g).test(path));
-  const fingerprint = createHash('sha256').update(JSON.stringify([forms, PATTERNS.map(([n, r]) => [n, r.source, r.flags]), String(template), exact])).digest('hex');
+  // What a save stored of a file that did not change since holds for as long as this fingerprint does. It takes
+  // the lasting values and leaves out the tokens of Claude Code's own login, which change by themselves. Those
+  // are masked in every file that is read, and when they are not the ones that the save which wrote the cache
+  // knew, the files kept from it are searched for them once the commit is written (below). A token the server has
+  // just made is in none of them, so a renewal costs that search, not a second reading of the whole box. git does
+  // not look into what a link points to, so such a save reads every link again.
+  const fingerprint = createHash('sha256').update(JSON.stringify([knownForms(known.lasting), PATTERNS.map(([n, r]) => [n, r.source, r.flags]), String(template), exact])).digest('hex');
+  const renewed = knownForms(known.renewed);
+  const tokens = createHash('sha256').update(JSON.stringify(renewed)).digest('hex');
   await ensureDataRepo(o.gitDir);
   const cachePath = join(o.gitDir, CACHE);
-  const cached = await readJsonIfExists<Cache>(cachePath).catch(() => undefined);
-  const cache = cached?.fingerprint === fingerprint ? cached.files : {};
+  const cached = readAll ? undefined : await readJsonIfExists<Cache>(cachePath).catch(() => undefined);
+  const before = cached?.fingerprint === fingerprint ? cached : undefined;
+  const cache = before?.files ?? {};
+  const search = renewed.length > 0 && before?.tokens !== tokens;
 
   const parent = (await git(o.gitDir, ['rev-parse', '--verify', '--quiet', `${BRANCH}^{commit}`], true)).stdout.trim() || null;
+  // A save that was cut off after it wrote its commit left this ref behind, and fast-import would not move it.
+  await git(o.gitDir, ['update-ref', '-d', PENDING], true);
   const tmp = await mkdtemp(join(tmpdir(), 'minions-snapshot-'));
   try {
     const marksFile = join(tmp, 'marks');
@@ -225,12 +263,13 @@ export async function snapshot(o: { boxDir: string; gitDir: string; known?: read
     const marks = new Map<number, Entry>();
     const files: Record<string, CacheRow> = {};
     const fresh = (e: Entry) => e.kind !== 'sqlite' && e.mtimeMs < started - RACY_MS && e.ctimeMs < started - RACY_MS;
-    let read = 0, masked = 0, kept = 0, unreadable = tree.unreadable;
+    let read = 0, masked = 0, kept = 0, taken = 0, searched = false, unreadable = tree.unreadable;
     try {
       for (const e of tree.entries) {
-        const hit = e.kind === 'sqlite' ? undefined : cache[e.path];
+        const hit = e.kind === 'sqlite' || (search && e.kind === 'link') ? undefined : cache[e.path];
         if (hit && hit[0] === e.size && hit[1] === e.mtimeMs && hit[2] === e.ctimeMs && hit[3] === e.ino) {
           lines.push(`M ${e.mode} ${hit[4]} ${fiPath(e.path)}`);
+          taken++;
           if (fresh(e)) files[e.path] = hit;
           continue;
         }
@@ -243,7 +282,7 @@ export async function snapshot(o: { boxDir: string; gitDir: string; known?: read
           const r = (tree.leftOut.unreadable ??= { count: 0, paths: [] });
           r.count++;
           if (r.paths.length < LEFT_OUT_PATHS) r.paths.push(e.path);
-          if (hit) lines.push(`M ${e.mode} ${hit[4]} ${fiPath(e.path)}`);
+          if (hit) { lines.push(`M ${e.mode} ${hit[4]} ${fiPath(e.path)}`); taken++; }
           continue;
         }
         // A secret file's template is never among the exact ones: its values are gone before this.
@@ -273,6 +312,16 @@ export async function snapshot(o: { boxDir: string; gitDir: string; known?: read
     const [code] = await exited;
     if (code !== 0) throw new MinionsError('INTERNAL', `git fast-import failed: ${stderr.trim().slice(-500)}`);
     const pending = (await git(o.gitDir, ['rev-parse', PENDING])).stdout.trim();
+    // Files were kept from a save that did not know these login tokens: none of them may hold one. If one does,
+    // the token is not new, whatever brought it (an older copy of the login file put back, a login file that turns
+    // up, one that could not be read the time before), and this save starts over and reads every file.
+    if (taken && search) {
+      searched = true;
+      if (await holds(o.gitDir, pending, renewed)) {
+        await git(o.gitDir, ['update-ref', '-d', PENDING]);
+        return { ...await snapshot(o, true), searched };
+      }
+    }
     const same = parent !== null && (await git(o.gitDir, ['rev-parse', `${pending}^{tree}`])).stdout.trim()
       === (await git(o.gitDir, ['rev-parse', `${parent}^{tree}`])).stdout.trim();
     if (!same) await git(o.gitDir, ['update-ref', BRANCH, pending, parent ?? '']);
@@ -283,9 +332,9 @@ export async function snapshot(o: { boxDir: string; gitDir: string; known?: read
       const e = m ? marks.get(Number(m.slice(1))) : undefined;
       if (e && sha && fresh(e)) files[e.path] = [e.size, e.mtimeMs, e.ctimeMs, e.ino, sha];
     }
-    await atomicWrite(cachePath, JSON.stringify({ fingerprint, files }), { mode: 0o600 });
+    await atomicWrite(cachePath, JSON.stringify({ fingerprint, tokens, files }), { mode: 0o600 });
     return {
-      commit: same ? parent : pending, changed: !same, files: lines.length, read, masked, exact: kept,
+      commit: same ? parent : pending, changed: !same, files: lines.length, read, masked, exact: kept, searched,
       excluded: tree.excluded, secretFiles: tree.secrets.length, unreadable, leftOut: tree.leftOut,
     };
   } finally {

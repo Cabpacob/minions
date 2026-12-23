@@ -36,7 +36,7 @@ export function register(program: Command): void {
       const r = await saveBox(ref.projectId, ref.repoPath, { push: o.push });
       emit(r, {
         json,
-        human: () => `${r.changed ? 'New snapshot' : 'No change since'} ${short(r.commit)}: ${r.files} files, ${r.read} read, ${r.masked} with masked secrets, ${r.exact ? `${r.exact} of data-exact saved as they are, ` : ''}`
+        human: () => `${r.changed ? 'New snapshot' : 'No change since'} ${short(r.commit)}: ${r.files} files, ${r.read} read, ${r.searched ? 'the others searched for the new login tokens, ' : ''}${r.masked} with masked secrets, ${r.exact ? `${r.exact} of data-exact saved as they are, ` : ''}`
           + `${r.secretFiles} secret files kept as templates, ${r.excluded} excluded paths left out${r.unreadable ? `, ${r.unreadable} unreadable` : ''}.`
           + (r.repos ? `\nRepositories in the box: ${r.repos.repos}, ${r.repos.updated.length} with new commits saved${r.repos.held.map((h) => `\n  held back: ${h.path}: ${h.reason}`).join('')}` : '')
           + (r.pushed ? `\nPushed to ${r.repository}.` : '\nNot pushed (--no-push).')

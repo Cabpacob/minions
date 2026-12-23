@@ -10,6 +10,10 @@ const STRUCTURED = ['**/.credentials.json', '**/.claude.json', '**/.env', '**/.e
   '**/.config/gh/hosts.yml', '**/.docker/config.json'];
 // Left out without reading: a key is masked by pattern wherever a copy turns up.
 const UNREAD = ['**/.ssh/**', '**/.gnupg/**'];
+// Claude Code's login file and, under `claudeAiOauth` in it, the keys of the tokens of the login itself. Claude
+// Code gets new ones from the server every 8 hours or so and writes them here at once.
+const LOGIN = ['**/.credentials.json'];
+const RENEWED = ['accessToken', 'refreshToken'];
 const TEMPLATE = /\.env\.(?:example|sample|template|dist)$/;
 
 export type SecretKind = 'whole' | 'structured' | 'unread';
@@ -56,6 +60,23 @@ export function harvest(text: string, kind: Exclude<SecretKind, 'unread'>): stri
     add(/\bpassword\s+(\S+)/.exec(line)?.[1]);
   }
   return [...out];
+}
+
+const isRecord = (v: unknown): v is Record<string, unknown> => !!v && typeof v === 'object' && !Array.isArray(v);
+
+/**
+ * A secret file without the tokens of Claude Code's own login; every other file comes back as it is. A snapshot
+ * (snapshot.ts) keeps those tokens apart from the values that last, as they change by themselves. Nothing else is
+ * taken out: every other value of a login file stays in, such as the same token under another key, or the token
+ * of another server under `mcpOAuth`.
+ */
+export function lasting(text: string, path: string): string {
+  if (secretKind(path) !== 'structured' || !matchesAny(path, LOGIN)) return text;
+  let doc: unknown;
+  try { doc = JSON.parse(text); } catch { return text; }
+  if (!isRecord(doc) || !isRecord(doc.claudeAiOauth)) return text;
+  const others = Object.entries(doc.claudeAiOauth).filter(([key, v]) => !(RENEWED.includes(key) && typeof v === 'string'));
+  return JSON.stringify({ ...doc, claudeAiOauth: Object.fromEntries(others) });
 }
 
 const MARK = '[REDACTED]';

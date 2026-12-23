@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { harvest, secretKind, template } from '../../src/data/secret-files.js';
+import { harvest, lasting, secretKind, template } from '../../src/data/secret-files.js';
 
 const tok = (...parts: string[]) => parts.join('');
 
@@ -45,6 +45,34 @@ describe('harvest', () => {
 
   it('takes a whole-value file as it is', () => {
     expect(harvest('  token-in-a-file-789\n', 'whole')).toEqual(['token-in-a-file-789']);
+  });
+});
+
+describe('lasting', () => {
+  const access = tok('sk-ant-', 'oat01-', 'AbcDef123456');
+  const refresh = tok('sk-ant-', 'ort01-', 'GhiJkl789012');
+  const server = { accessToken: 'mcp-access-345678', refreshToken: 'mcp-refresh-901234', clientSecret: 'registered-once-5678' };
+  const file = 'internal/home/.claude/.credentials.json';
+  const text = (own: object, more: object = {}) => JSON.stringify({ claudeAiOauth: { expiresAt: 1, scopes: ['user:inference'], ...own }, ...more });
+
+  it('takes the two tokens of the login itself out of a login file, and nothing else', () => {
+    const whole = text({ accessToken: access, refreshToken: refresh }, { mcpOAuth: { 'tracker|1a2b': server } });
+    expect(JSON.parse(lasting(whole, file))).toEqual({ claudeAiOauth: { expiresAt: 1, scopes: ['user:inference'] }, mcpOAuth: { 'tracker|1a2b': server } });
+    expect(harvest(lasting(whole, file), 'structured').sort()).toEqual([server.accessToken, server.refreshToken, server.clientSecret].sort());
+  });
+
+  it('keeps another key of the login, the same token in another place, and what is under the key but is no string', () => {
+    const whole = text({ accessToken: access, idToken: 'identity-token-2468', refreshToken: { token: 'nested-token-13579' } }, { mcpOAuth: { tracker: { accessToken: access } } });
+    expect(harvest(lasting(whole, file), 'structured').sort()).toEqual([access, 'identity-token-2468', 'nested-token-13579'].sort());
+  });
+
+  it('leaves every other file as it is, whatever its keys are called, and a login file that is cut short', () => {
+    const whole = text({ accessToken: access, refreshToken: refresh });
+    const flat = JSON.stringify({ accessToken: access });
+    expect(lasting(whole, 'internal/home/.claude.json')).toBe(whole);
+    expect(lasting(`accessToken=${access}\n`, 'internal/workspace/app/.env')).toBe(`accessToken=${access}\n`);
+    expect(lasting(whole.slice(0, 40), file)).toBe(whole.slice(0, 40));
+    expect(lasting(flat, file)).toBe(flat);
   });
 });
 

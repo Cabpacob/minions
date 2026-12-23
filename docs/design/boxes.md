@@ -87,6 +87,22 @@ the node, the external agent and Docker.
 - **Secrets never reach a git object.** Their values are read from the secret files and the project's host secrets.
   Every file is masked byte for byte, keeping its length: the known values and their encoded forms first, then
   token and password patterns. Equal length keeps JSONL, JSON and SQLite files valid.
+- **A file that did not change is not read again.** A sync keeps what the last one stored of it and reads the rest;
+  a file written in the two seconds before a sync started is read once more by the next one, and a database that is
+  open every time. When what is masked changes (the known values, the patterns, the list in `box/data-exact`),
+  every file is read again: a value that is known only now may lie in a file that was stored before. One kind of
+  value is kept apart: the two tokens of Claude Code's own login, `claudeAiOauth` in a `.credentials.json`, which
+  Claude Code gets anew from the server every 8 hours or so. They are masked in every file a sync reads. When they
+  are not the ones known at the last snapshot, the sync does not read the box again. It searches the files it kept
+  from before for them, with `git grep` over the commit it is about to store, and reads the links again, as git
+  does not look into what a link points to. A token that was just made is in none of the kept files. If one of them
+  does hold a token, the token is not new, whatever brought it (an older copy of the login file put back, a login
+  file that turns up, one that could not be read at the last snapshot), and the sync starts over and reads every
+  file. It does the same when the search gives any answer but a plain "no". The search sees a kept file as it was
+  stored, with the masks of that time: it finds a token there in each form that is masked (the token, its encoded
+  forms, its first and its last 20 characters), not a piece that an earlier mask left of one. Every other value of
+  a login file counts like the values of any secret file, the token of another server among them, and so does a
+  login token once something else holds it too: another secret file, a host secret of the project.
 - **A pattern is a guess.** It also hides what is no secret: a public token in the address of an API, the
   passcode in a meeting link, a test password in an exercise. The files of the box are never changed, so
   nothing is lost while the box lives; a restore brings the masked copy. For working files where that would be a
@@ -273,6 +289,25 @@ GitHub and Claude Code, and prints PASS or FAIL per criterion) and negative chec
   rest. *Check:* `test/boxes/snapshot.test.ts` (a kept folder inside an excluded one, a later line that leaves
   part of it out again, the built-in list still in force inside it, repositories found in the same places), and live in
   `scripts/check-data.sh`.
+- **1.8 Done: a renewed login does not read the box again.** Claude Code renews the tokens of its login every 8
+  hours or so. They were among the values that decide whether the stored copies hold, so the first sync after each
+  renewal read and masked the whole box again: 11 and 16 minutes for 10.7 GB in 144,000 files, where a sync takes
+  under a minute otherwise (found 2026-12-19). Such a sync now searches the stored copies for the new tokens, half
+  a minute there, and reads everything only if it finds one (see "Data repository"). The search runs after the
+  commit is written and before the branch moves; a sync cut off in between left a ref that made every later sync
+  fail, and the next sync now removes it. *Check:* `test/boxes/snapshot.test.ts`: after a renewal the sync reads
+  the login file and what changed, masks the new tokens there and has searched; the sync after it does not search.
+  Every file is read again, and the token masked where it lay, when a kept file holds the token of a login file
+  that turns up (in base64, as it is in a file of `data-exact`, in a file that is no text), of one that was cut
+  short at the sync before, or of an older login file put back; the sync after such a second reading reads nothing.
+  Only the login file and the links are read when no kept file holds its token, and a link whose target holds it
+  is masked. The cache of an older build, which does not say which tokens it knew, is searched; where there is no
+  login token, nothing is. A token that cannot be searched for reads everything, and the search counts a commit that is not
+  there or a stored file that git cannot read as a find. Every file is read again without a search when another
+  secret file gets a new value, when a renewed token is also in another secret file or among the caller's values,
+  and when the token of another server in the login file changes. A file younger than two seconds when a sync
+  started is read again by the next one, and a sync goes on after one that was cut off between its commit and the
+  branch. `test/data/secret-files.test.ts`: which values of which file are kept apart.
 
 ### Stage 2. Box
 
