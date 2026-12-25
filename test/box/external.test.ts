@@ -1,10 +1,10 @@
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import type { Runner, RunResult } from '../../src/core/exec.js';
 import { projectPaths } from '../../src/core/paths.js';
-import { externalCommands, externalSettings, externalStart, externalStop } from '../../src/box/external.js';
+import { externalCommands, externalGuide, externalMinions, externalSettings, externalStart, externalStop, projectGuide } from '../../src/box/external.js';
 
 const ID = '3f2b8c1e-7d4a-4e9b-9c2f-1a2b3c4d5e6f';
 const ok = (stdout = ''): RunResult => ({ code: 0, stdout, stderr: '' });
@@ -56,22 +56,80 @@ describe('externalSettings', () => {
     expect(s.permissions.allow).toEqual(commands.map((c) => `Bash(${c})`));
     expect(commands.every((c) => /^\/m\/bin\/minions (box|agent|data) /.test(c))).toBe(true);
     expect(commands.join(' ')).not.toMatch(/attach|restore|init|external/);
+    // It cannot look into the box: a message to an internal agent and that agent's answer are its way in.
+    for (const c of ['agent send *', 'agent read *', 'agent guide']) expect(commands).toContain(`/m/bin/minions ${c}`);
     // It may look at the owner's Chrome switch, and only the owner turns it.
     expect(commands).toContain('/m/bin/minions box browser');
     expect(commands.join('\n')).not.toMatch(/browser (on|off|token|\*)/);
   });
 });
 
+describe('externalGuide', () => {
+  const minions = '/m/bin/minions';
+  const guide = () => externalGuide({ minions, repoPath: '/work/app' });
+
+  it('says what every command does that the agent may run, by the path that leaves its sandbox', async () => {
+    const text = await guide();
+    for (const c of externalCommands(minions)) expect(text, c).toContain(`\`${c.replace(/ \*$/, '')}`);
+    expect(text).not.toMatch(/\{\{/);
+    // What only the owner may run is named without that path: typed by the agent it would not leave the sandbox.
+    for (const c of ['box browser on', 'box team on', 'box publish']) {
+      expect(text, c).toContain(`\`minions ${c}\``);
+      expect(text, c).not.toContain(`${minions} ${c}`);
+    }
+  });
+
+  it('says where things are, for this project', async () => {
+    expect(await guide()).toMatch(/checkout of the project: `\/work\/app`[\s\S]*clone of the repository of its own, at `\/workspace\/repo`/);
+    expect(await externalGuide({ minions, repoPath: '/work/app', clone: '/app' })).toContain('of its own, at `/app`');
+    // The path the project gave its clone is read from the checkout.
+    mkdirSync(join(home, 'repo', '.minions'), { recursive: true });
+    writeFileSync(join(home, 'repo', '.minions', 'box.json'), '{ "repo": "/proj" }');
+    const mine = await projectGuide(ID, join(home, 'repo'));
+    expect(mine).toContain('of its own, at `/proj`');
+    expect(mine).toContain(`\`${externalMinions(ID)} agent send <name> '<message>'\``);
+    // A box.json that cannot be read does not keep the agent from starting.
+    writeFileSync(join(home, 'repo', '.minions', 'box.json'), '{ nope');
+    expect(await projectGuide(ID, join(home, 'repo'))).toContain('of its own, at `/workspace/repo`');
+  });
+
+  it('covers what the agent was found not to know', async () => {
+    const text = (await guide()).replace(/\s+/g, ' ');
+    // How a commit reaches GitHub, how work reaches the box, how to read an answer, and why --help does not work.
+    for (const said of [
+      'Your commits reach GitHub only through the box.',
+      'Commit here, then `box push`. Ask an internal agent to take your branch in',
+      'Do not ask it to push: nobody pushes from inside the box either.',
+      '`box pull` shows the result: `box/main` must have your commit.',
+      '`Box branches pushed to <owner>/<repository>` is the push.',
+      'Hand it to an internal agent with `agent send` and read the result with `agent read`.',
+      '`--help` is not among the commands',
+      // Found with Claude Code 2.1.358 under these settings: a backtick or `$(…)` keeps a call in the sandbox, also in quotes.
+      'no backtick or `$(…)` anywhere in it, not even inside quotes',
+      'Name files and commands in it without backticks',
+      'The second works only when the owner allowed it for this project',
+    ]) expect(text, said).toContain(said);
+  });
+});
+
 describe('externalStart', () => {
-  it('starts one tmux session with the settings, a pinned minions and no project settings', async () => {
+  it('starts one tmux session with the settings, the guide, a pinned minions and no project settings', async () => {
     expect(await externalStart(ID, '/work/app', { runner, cli: '/pkg/dist/cli.js' })).toEqual({ name: 'external', started: true });
     const start = calls.find((c) => c.includes('new-session'))!;
     const dir = projectPaths(ID).dir;
     expect(start[start.indexOf('-f') + 1]).toMatch(/docker\/box\/tmux\.conf$/);
-    expect(start).toEqual(expect.arrayContaining(['-L', 'minions-ext-3f2b8c1e', '-s', 'external', '-c', '/work/app', 'claude', '--settings', join(dir, 'external-settings.json'), '--setting-sources', 'user']));
-    expect(start.at(-1)).toContain(`${join(dir, 'bin', 'minions')} box up|down`);
-    expect(start.at(-1)).toMatch(/`browser`.*`host-browser`.*only when the owner allowed it/);
-    expect(readFileSync(join(dir, 'bin', 'minions'), 'utf8')).toContain("'/pkg/dist/cli.js' \"$@\"");
+    expect(start).toEqual(expect.arrayContaining(['-L', 'minions-ext-3f2b8c1e', '-s', 'external', '-c', '/work/app']));
+    // A shell hands the guide over: it is longer than a tmux command may be.
+    expect(start.slice(-6)).toEqual(['sh', '-c', 'exec claude --settings "$1" --setting-sources user --append-system-prompt "$(cat "$2")"', 'minions-external',
+      join(dir, 'external-settings.json'), join(dir, 'external-guide.md')]);
+    expect(start.join(' ').length).toBeLessThan(2000);
+    expect(readFileSync(join(dir, 'external-guide.md'), 'utf8')).toBe(await projectGuide(ID, '/work/app'));
+    expect(statSync(join(dir, 'external-guide.md')).mode & 0o077).toBe(0);
+    const minions = readFileSync(join(dir, 'bin', 'minions'), 'utf8');
+    expect(minions).toContain(`MINIONS_EXTERNAL_AGENT=1 exec '${process.execPath}' '/pkg/dist/cli.js' "$@"`);
+    // Inside the sandbox the data root is hidden: the script then says how to type the call.
+    expect(minions).toContain(`if [ ! -r '${join(dir, 'external-settings.json')}' ]; then`);
+    expect(minions).toMatch(/this call ran inside your sandbox[^\n]*agent guide[^\n]*>&2\n  exit 126/);
     expect(statSync(join(dir, 'bin', 'minions')).mode & 0o111).not.toBe(0);
     expect(JSON.parse(readFileSync(join(dir, 'external-settings.json'), 'utf8')).sandbox.enabled).toBe(true);
   });

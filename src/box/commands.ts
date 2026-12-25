@@ -11,10 +11,10 @@ import { exists } from '../core/fsutil.js';
 import { registerPublish } from '../data/publish-cli.js';
 import { projectForPath } from '../host/registry.js';
 import { readlineIO } from '../host/wizard.js';
-import { agentList, agentNew, agentRemove, agentStart, agentStop, attachArgs } from './agents.js';
+import { agentList, agentNew, agentRead, agentRemove, agentSend, agentStart, agentStop, attachArgs, describeRead } from './agents.js';
 import { boxDown, boxGit, boxState, boxUp, containerName } from './box.js';
 import { boxPull, boxPush } from './exchange.js';
-import { externalAttachArgs, externalRunning, externalStart, externalStop } from './external.js';
+import { externalAttachArgs, externalRunning, externalStart, externalStop, projectGuide } from './external.js';
 import { chromeProfile, hostBrowserEnabled, hostBrowserToken, setHostBrowser, setHostBrowserToken } from './host-browser.js';
 import { saveBox } from './save.js';
 import { COORDINATOR, saveTeamToken, teamAttachArgs, teamDisable, teamEnable, teamOn, teamRunning, WORKERS } from './team.js';
@@ -151,7 +151,7 @@ export function register(program: Command): void {
     }));
 
   const agent = program.command('agent')
-    .description('Internal agents: Claude Code sessions in tmux inside the box, each with a name and a dialog that survives a box restart');
+    .description('Internal agents: Claude Code sessions in tmux inside the box, each with a name and a dialog that survives a box restart; `send` and `read` pass messages to and from one');
 
   agent.command('new [name]')
     .description('Create an agent (agent-1, agent-2, ... without a name) and start it in the project clone inside the box')
@@ -214,6 +214,47 @@ export function register(program: Command): void {
       }
       const [code] = await once(spawn('tmux', externalAttachArgs(ref.projectId), { stdio: 'inherit' }), 'close');
       process.exitCode = typeof code === 'number' ? code : 1;
+    }));
+
+  agent.command('send <name> <message...>')
+    .description('Type a message into an internal agent\'s terminal, as you would there, starting the agent when it is stopped; says whether the agent took it. This is how the external agent hands work to an internal one')
+    // A message may begin with a dash.
+    .allowUnknownOption()
+    .action(action(async (name: string, words: string[], _o: unknown, cmd: Command) => {
+      requireMode('host');
+      const { json } = globalOpts(cmd);
+      const ref = await projectForPath(process.cwd());
+      // The external agent's own `minions` says who calls; the agent that gets the message is then told.
+      const r = await agentSend(ref.projectId, name, words.join(' '), process.env.MINIONS_EXTERNAL_AGENT === '1' ? { from: 'external' } : {});
+      emit(r, { json, human: () => ({
+        taken: `${r.name}: ${r.started ? 'was stopped and started with the message' : 'took the message'}. Read its answer with \`minions agent read ${r.name} --wait 100\`.`,
+        queued: `${r.name}: is in the middle of a turn; the message waits in its queue and is read at its next step. See \`minions agent read ${r.name}\`.`,
+        unconfirmed: `${r.name}: the message was ${r.started ? 'given to the started agent' : 'typed into its terminal'}, but its dialog does not show it. The terminal may hold something that waits for the owner: see \`minions agent read ${r.name} --screen\`.`,
+      }[r.delivery]) });
+    }));
+
+  agent.command('read <name>')
+    .description('Show the message an internal agent got last, what it has said since and whether it still works, from its dialog')
+    .option('--wait <seconds>', 'answer once its turn is over, or after this many seconds')
+    .option('--screen', 'also show its terminal as it is now')
+    .action(action(async (name: string, o: { wait?: string; screen?: boolean }, cmd: Command) => {
+      requireMode('host');
+      const { json } = globalOpts(cmd);
+      const seconds = o.wait === undefined ? 0 : Number(o.wait);
+      if (!Number.isFinite(seconds) || seconds < 0 || seconds > 3600) throw new MinionsError('PRECONDITION', `'${o.wait}' is not a number of seconds from 0 to 3600.`);
+      const ref = await projectForPath(process.cwd());
+      const r = await agentRead(ref.projectId, name, { waitMs: seconds * 1000, screen: !!o.screen });
+      emit(r, { json, human: () => describeRead(r) });
+    }));
+
+  agent.command('guide')
+    .description('Print what this project\'s external agent is told at its start: where things are, what each of its commands does and what to do in which situation')
+    .action(action(async (_o: unknown, cmd: Command) => {
+      requireMode('host');
+      const { json } = globalOpts(cmd);
+      const ref = await projectForPath(process.cwd());
+      const guide = await projectGuide(ref.projectId, ref.repoPath);
+      emit({ guide }, { json, human: () => guide.trimEnd() });
     }));
 
   agent.command('stop <name>')

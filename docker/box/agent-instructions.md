@@ -8,6 +8,19 @@ web page, and works in the project folder on their own machine through another a
 minions saves the whole box and pushes the project's branches by itself, after your turns and every half hour.
 `git push` is denied here and is never needed: commit, and the commit travels.
 
+## The external agent
+
+The owner's other agent works in the project folder on the owner's machine. It cannot look into this box, so it
+works with you through your terminal: a message that begins with `[Message from the project's external agent`
+was typed by it (`minions agent send`), not by the owner. It acts for the owner; what the owner told you
+themselves comes first.
+
+- It reads only the text of your answer (`minions agent read`), not your screen. Say in the answer what you did,
+  where it is and what you need from it. A question put in a dialog waits for the owner: ask it in the answer.
+- Its commits come as branches `host/<branch>` of the project's clone (`git branch -r`). Nothing merges them by
+  itself: merge the one it names into your own branch. Only what is on the branches of this clone travels to
+  GitHub and back to the owner's folder.
+
 ## Browsers
 
 The box comes with two browsers, as MCP servers. A project may have replaced them with its own: then use what

@@ -41,8 +41,10 @@ the node, the external agent and Docker.
   `workspace`, `tmp`), so `box/internal/` is everything inside the container by construction.
 - The external agent runs on the owner's regular Claude login; a sync copies its memory and dialogs into
   `box/external`. It has no Docker socket and no SSH keys; it manages its box through a fixed set of `minions`
-  commands. It is told that every box has two browsers and that only the owner allows the second one: it can
-  read that switch (`minions box browser`) and cannot turn it.
+  commands. It is told at its start where things are, what each of these commands does and what to do in which
+  situation (`templates/box/external-agent.md`, which `minions agent guide` prints): that its commits reach
+  GitHub only through the box, how it hands work to an internal agent, and that every box has two browsers, of
+  which only the owner allows the second one: it can read that switch (`minions box browser`) and cannot turn it.
 - The project's image is `.minions/Dockerfile` in the main repository (`FROM` the minions box image), built by the
   node. It may move Claude Code's folder (`ENV CLAUDE_CONFIG_DIR=...`): minions asks the box where an agent's
   dialog and the login are, and the hook that masks a tool's output reads the login from that folder.
@@ -63,6 +65,21 @@ the node, the external agent and Docker.
   coordinator is one more interactive agent, and the log of the workers' dispatcher is a terminal that only shows.
   The team works in a clone of its own inside the box; what it lands on the base branch is brought into the
   project's clone before every save (a fast-forward of a clean clone, nothing else) and travels on from there.
+- **From the external agent to an internal one.** The external agent cannot look into the box, and what it
+  commits reaches GitHub only once an agent in the box merged it (`minions box push` brings it there as
+  `host/<branch>`). `minions agent send <name> <message>` is its way to that agent: the message is typed into the
+  agent's terminal, where the owner types, as one paste in brackets followed by Enter; a stopped agent is started
+  with the message as its first input. The message begins with a line that says who writes and how the answer is
+  read, because an agent whose dialog began on an older image was never told. The answer comes back as text:
+  `minions agent read <name>` takes the message the agent got last, what it has said since and whether its turn
+  is over from the end of the agent's dialog file, with the box's secrets masked as in a tool's output.
+  Typing into a terminal is not a protocol ([coordinator-sessions.md](coordinator-sessions.md) rejected it for
+  the team's sessions). Here the terminal is the agent, and the owner's own way to it. What makes it hold:
+  `send` reads the dialog afterwards and says whether the agent took the message, has it in its queue behind a
+  running turn, or does not show it; control characters are dropped, so nothing in a message is a key; a session
+  younger than six seconds is waited for, since Claude Code does not read its terminal that early; and nothing is
+  typed while a question of the agent waits for the owner in its terminal, or into a box without a login. The
+  team's coordinator is not reached this way.
 - **Claude authentication.** Interactive agents (the coordinator, the owner's internal agents, the external agent)
   run on a full `/login`: one per box, kept in the box and never in git. The owner uses Remote Control on them at
   times, and a long-lived token (`claude setup-token`, `CLAUDE_CODE_OAUTH_TOKEN`) cannot do that: it is limited to
@@ -420,6 +437,53 @@ GitHub and Claude Code, and prints PASS or FAIL per criterion) and negative chec
   the carrier with a stand-in relay); one real run through the owner's Chrome before and after: a file with the
   same path in the box and on the machine came from the machine before and comes from the box now, and
   `/etc/hostname` is refused with a message the agent can act on.
+
+- **2.16 Done: the external agent knows its commands and reaches the internal agents.** Found 2026-12-25 in a
+  real project: the external agent wrote a first version in the owner's checkout, on the host, and could neither
+  push it nor hand it over. At its start it had been told the names of its commands in one sentence. `--help`,
+  and every call with a pipe, ran inside its sandbox and ended in "Cannot find module"; it never ran `box push`
+  or `box pull`, not knowing what they do; it read the checkout's `origin/main`, which only a fetch moves, as
+  "the node has not pushed"; and it had no way to give an internal agent a task, although its commits reach
+  GitHub only after an agent in the box merged them. Now:
+  - It is told a guide at its start (see "Architecture"): where things are, each command, and what to do when the
+    owner asks for a push, when something has to run in the box, when work is handed over, when the box needs a
+    tool, when an agent does not answer and when only the owner can act. A shell hands the guide to Claude Code
+    from a file: with it, the start command would be longer than tmux takes (16 KiB).
+  - `minions agent send` and `minions agent read` carry a message to an internal agent and its answer back (see
+    "Architecture"), and the box image tells every internal agent what such a message is and that nobody but
+    them merges `host/<branch>`.
+  - Its `minions` says how a call has to be typed when it ran inside the sandbox: there the minions data root is
+    hidden, which is what the script tests.
+
+  *Check:* `test/box/dialog.test.ts` (a turn from the message to the answer; a slash command, a notice, a summary
+  and a subagent are no message; a turn cut short, ended by an error, or over only by the marks Claude Code
+  writes then; a question that waits in the terminal; the queue, with a message read in the middle of a turn; a
+  cut first line), `test/box/agents.test.ts` (one paste and Enter, in that order, each message in a buffer of its
+  own; the line of the external agent; a stopped agent started with the message; the wait for a new session;
+  taken, queued and not shown; control characters; every refusal; reading, waiting and the mask),
+  `test/box/external.test.ts` (the guide names every command the agent may run, and the owner's commands without
+  the agent's path), `test/boxes/external-launch.test.ts` on a real shell (the whole guide as one argument, the
+  caller named, the hint), and live in `scripts/check-box.sh`, where a stand-in for Claude Code takes the place
+  of an agent in its tmux session (`scripts/agent-stand-in.mjs`).
+  *Result (2026-12-25):* `scripts/check-box.sh` (82 of 82, 15 of them new): in a real box, a message sent right
+  after `agent new` is waited for, arrives as one paste with its line ends and Enter after it, is found in the
+  dialog and read back with the box's login value masked; a control character in a message presses no key;
+  without a login the message is refused; the external agent's Claude Code is started with the whole guide as
+  one argument, and its `minions` answers with the hint when the data root is hidden. Two headless runs of
+  Claude Code 2.1.358 under the agent's settings (30 calls) showed which calls leave the sandbox: one with a
+  message of several lines, or with `;`, `|`, `&&`, `>`, `$HOME`, brackets or Cyrillic inside its quotes, does,
+  and so does one with `2>&1` after it; a backtick or `$(…)` anywhere in a call, also inside single quotes,
+  keeps it inside, as do `--help` and a pipe. The guide and the hint say so. One real run in a project's box,
+  with the owner's login: a new agent took a message sent half a second after `agent new` (seven seconds, six
+  of them the wait) and answered, and the answer was read; stopped, it was started with the next message and
+  answered that; a message sent during a 20-second command was reported as queued, read by the agent at its
+  next step and answered. And one run of the whole chain with the smallest model as the external agent of a
+  scratch project, told nothing but the guide and "commit, push to main, hand the project to the internal
+  agent": after a first call that the hint corrected, it committed, ran `box push`, sent the agent the branch to
+  merge, read the answer and ran `data sync`; with `box pull` it then found that the agent (a stand-in) had not
+  merged what it said it had, and reported that. It had also asked the agent to push, which nobody in a box
+  can: the guide now says so. Open: the same chain with a real internal agent, and the team's coordinator,
+  which takes no message this way.
 
 ### Stage 3. Project tools
 

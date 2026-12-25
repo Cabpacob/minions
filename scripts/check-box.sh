@@ -2,8 +2,9 @@
 # Live check of the box (docs/design/boxes.md, steps 0.1 and 2.1-2.3): `minions box up` on a temporary project
 # builds the image, starts the container and clones the project into it; the script then checks that the
 # container is locked down, that everything it writes lands in box/internal, that agents start Claude Code in
-# tmux and come back after a new container, that the project's .minions/Dockerfile is built on top and that
-# its .minions/box.json is applied.
+# tmux and come back after a new container, that a message reaches an agent's terminal and its answer is read
+# from its dialog (step 2.16), that the external agent is told its guide, that the project's .minions/Dockerfile
+# is built on top and that its .minions/box.json is applied.
 # Prints PASS or FAIL per criterion and exits non-zero on any FAIL.
 #
 #   scripts/check-box.sh            run the checks and remove the container
@@ -87,11 +88,48 @@ check "agent-1 runs Claude Code in the project clone" "in_box tmux -L agents has
 check "its screen is drawn" "[ \$(in_box tmux -L agents capture-pane -p -t '=agent-1:' | tr -d '[:space:]' | wc -c) -gt 40 ]"
 check "agent stop ends only that session" "$CLI agent stop docs && $CLI agent list | grep -q '^docs  stopped' && $CLI agent list | grep -q '^agent-1  running'"
 
+# A message for an internal agent (step 2.16) is typed into its terminal, and its answer is read from its dialog.
+# Claude Code answers only after the owner's login, so a stand-in takes the agent's place in its tmux session
+# (scripts/agent-stand-in.mjs): it takes a paste as Claude Code does, logs what its terminal got and writes the
+# dialog entries of a turn.
+check "agent send refuses while the box has no Claude login" "! $CLI agent send agent-1 hello 2>$TMP/refused && grep -q 'no Claude login' $TMP/refused"
+mkdir -p "$BOX/internal/home/.claude"
+printf '{"claudeAiOauth":{"accessToken":"%s"}}\n' "check-login-value-7731" > "$BOX/internal/home/.claude/.credentials.json"
+cp "$ROOT/scripts/agent-stand-in.mjs" "$BOX/internal/tmp/talk.mjs"
+LOG="$BOX/internal/tmp/talk.log"
+check "a third agent is made for the messages" "$CLI agent new talk | grep -q '^talk: started'"
+TALK="$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1], "utf8")).agents.talk.session)' "$BOX/agents.json")"
+in_box tmux -L agents kill-session -t =talk
+in_box tmux -L agents new-session -d -s talk -x 200 -y 50 node /tmp/talk.mjs "/home/agent/.claude/projects/-workspace-repo/$TALK.jsonl"
+SENT="$(MINIONS_EXTERNAL_AGENT=1 $CLI agent send talk 'Merge host/main into main.
+Then say so; a semicolon | a pipe && more stay text.' 2>&1)"
+check "agent send waits for the new session and says that the agent took the message" "echo \"\$SENT\" | grep -q '^talk: took the message'"
+check "the message came as one paste with its line end, then the key that sends it" "[ \"\$(wc -l < $LOG)\" = 2 ] && sed -n 1p $LOG | grep -q '<nl><nl>Merge host/main into main\\.<nl>Then say so; a semicolon | a pipe && more stay text\\.\$' && [ \"\$(sed -n 2p $LOG)\" = 'KEY enter' ]"
+check "the agent reads first that the external agent writes" "sed -n 1p $LOG | grep -q \"^PASTE \\[Message from the project's external agent\""
+READ="$($CLI agent read talk 2>&1)"
+check "agent read gives the message, the answer and the end of the turn from the agent's dialog" "echo \"\$READ\" | grep -q '^talk: its turn is over' && echo \"\$READ\" | grep -q '^Merge host/main into main\\.\$' && echo \"\$READ\" | grep -q '^Merged\\. The login is '"
+check "a secret of the box is masked in what agent read gives" "echo \"\$READ\" | grep -q 'The login is \\[REDACTED' && ! echo \"\$READ\" | grep -q check-login-value"
+check "agent read --screen adds the terminal" "$CLI agent read talk --screen | grep -q '^Its terminal now:'"
+check "the owner's own message carries no such line, and a control character in it is no key" "$CLI agent send talk \"\$(printf 'plain\\033[201~ words')\" | grep -q 'took the message' && [ \"\$(sed -n 3p $LOG)\" = 'PASTE plain[201~ words' ] && [ \"\$(sed -n 4p $LOG)\" = 'KEY enter' ] && [ \"\$(wc -l < $LOG)\" = 4 ]"
+check "agent remove takes the third agent off again" "$CLI agent remove talk | grep -q 'removed' && ! $CLI agent list | grep -q '^talk'"
+rm -f "$BOX/internal/home/.claude/.credentials.json" "$BOX/internal/home/.claude/projects/-workspace-repo/$TALK.jsonl" "$BOX/internal/tmp/talk.mjs" "$LOG"
+
 # The external agent: one Claude Code session on this machine, in the checkout.
 check "agent external starts the external agent" "$CLI agent external --no-attach | grep -q 'external: started'"
 check "a second start finds it running" "$CLI agent external --no-attach | grep -q 'already running' && tmux -L minions-ext-${ID:0:8} has-session -t =external"
 check "its settings keep it sandboxed, without git push" "grep -q '\"failIfUnavailable\": true' $MINIONS_HOME/projects/$ID/external-settings.json && grep -q 'Bash(git push \\*)' $MINIONS_HOME/projects/$ID/external-settings.json"
+# It is told what its commands do and what to do in which situation (step 2.16), and its own minions is its way
+# out of the sandbox.
+EXT="$MINIONS_HOME/projects/$ID"
+check "it is started with its guide, which names its commands by the path of its own minions" "ps ww -o args= -p \"\$(tmux -L minions-ext-${ID:0:8} display -p -t '=external:' '#{pane_pid}')\" | grep -q -- '--append-system-prompt # You are the external agent of a minions project' && grep -q \"$EXT/bin/minions box push\" $EXT/external-guide.md"
+check "agent guide prints that guide" "[ \"\$($CLI agent guide)\" = \"\$(cat $EXT/external-guide.md)\" ]"
+check "it may message the internal agents and read their answers" "grep -q 'bin/minions agent send \\*\"' $EXT/external-settings.json && grep -q 'bin/minions agent read \\*\"' $EXT/external-settings.json"
+check "its minions runs minions" "$EXT/bin/minions agent list | grep -q '^external  running'"
 check "agent external --stop ends it" "$CLI agent external --stop | grep -q 'external: stopped' && ! tmux -L minions-ext-${ID:0:8} has-session -t =external"
+# Inside the sandbox the data root is hidden; here the settings file is moved away to stand for that.
+mv "$EXT/external-settings.json" "$EXT/external-settings.json.hidden"
+check "its minions says how to type a call that ran inside the sandbox" "! $EXT/bin/minions box status 2>$TMP/hint && grep -q 'ran inside your sandbox' $TMP/hint && grep -q 'agent guide' $TMP/hint"
+mv "$EXT/external-settings.json.hidden" "$EXT/external-settings.json"
 
 # Docker itself adds /usr/sbin/docker-init for --init; nothing else may differ from the image.
 check "nothing was written outside the mounts (docker diff is empty)" "[ -z \"\$(docker diff $NAME | grep -vxE 'C /usr|C /usr/sbin|A /usr/sbin/docker-init')\" ]"
